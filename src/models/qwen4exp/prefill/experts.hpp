@@ -1,6 +1,8 @@
 #pragma once
 
 #include "run.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/models/qwen4exp/kernels/routed_lora.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -20,6 +22,7 @@
 
 namespace basalt::prefill {
 using namespace detail;
+namespace routed_lora = basalt::models::qwen4exp::lora;
 
 struct Prefill::Run::Chunk::Experts {
     struct Group;
@@ -86,6 +89,7 @@ struct Prefill::Run::Chunk::Experts {
     decltype(Chunk::guess_for)& guess_for = chunk.guess_for;
     decltype(Chunk::normed)& normed = chunk.normed;
     int64_t l;
+    const routed_lora::RoutedSlot* routed = g.lora && g.lora->routed_active(l) ? g.lora->routed_slot(l) : nullptr;
     // The Q2_0 pack's experts on the fused int8 kernels (moe_fused.hpp),
     // grouped on the GPU: no host sync.  Only where every expert's place is known before the routing -
     // the streamed walk, in which every non-resident expert of the layer comes through the ring in id
@@ -252,6 +256,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     const uint8_t* fp4_blob[MMQ_GROUP];
     size_t fp4_j0 = 0;
     int fp4_n = 0;
+    bool routed_ok = true;   // propagated even if a ring release, rather than compute(), triggered the flush
 };
 
 }  // namespace basalt::prefill

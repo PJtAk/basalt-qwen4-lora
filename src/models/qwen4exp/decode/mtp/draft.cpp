@@ -55,10 +55,13 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
         cs_busy_ = false;
     }
     const int64_t NH = g_->n_head;
+    // MTP is dense, so step[2] (the unused indexer count) can carry the
+    // absolute first safe cell. Stage it for every graph path and chain row.
+    const int32_t first = isolated_ ? (int32_t) run_.floor(cur_, p) : 0;
     auto put = [&](int row, int64_t cell) {
         h_step_[row * 4 + 0] = (int32_t) cell;
         h_step_[row * 4 + 1] = (int32_t) (cell + 1);
-        h_step_[row * 4 + 2] = (int32_t) ((cell + 1) / 4);
+        h_step_[row * 4 + 2] = isolated_ ? mtp_floor_record(first) : (int32_t) ((cell + 1) / 4);
         h_step_[row * 4 + 3] = (int32_t) (cell + 1);
         for (int64_t h = 0; h < NH; ++h) h_pos_[row * NH + h] = (int32_t) cell + rope_off();
     };
@@ -171,6 +174,9 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
         }
         decode_gaps().mark(8);
     }
+    // Only the catch-up for verified rows survives. Not the rejected rows or
+    // any speculative continuation; the next window rewrites those cells.
+    if (isolated_ && max_steps > 0) run_.wrote(cur_, p, a + 1);
     run_launch_hook();   // no graph ran: the hook still runs, once
     for (int j = n; j < max_t_ - 1; ++j) { drafts[j] = 0; if (probs) probs[j] = 0.0f; }
     if (n_drafts) *n_drafts = n;

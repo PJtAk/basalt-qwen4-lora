@@ -61,6 +61,33 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/hc8_gr.cu
   src/models/qwen4exp/kernels/dmtp_ops.cu
 )
+# The graph-stable LoRA kernels and their synthetic test have no dependency on the rest of the model.
+add_library(model_qwen4exp_lora_kernels STATIC src/models/qwen4exp/kernels/lora.cu
+            src/models/qwen4exp/kernels/routed_lora.cu)
+target_include_directories(model_qwen4exp_lora_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(model_qwen4exp_lora_kernels PUBLIC ${_gpu_runtime_target})
+target_link_libraries(model_qwen4exp_kernels PUBLIC model_qwen4exp_lora_kernels)
+if(BUILD_TESTING)
+  add_executable(qsa_lora_parity tests/models/qwen4exp/kernels/qsa_lora_parity.cpp)
+  target_include_directories(qsa_lora_parity PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
+  target_link_libraries(qsa_lora_parity PRIVATE model_qwen4exp_lora_kernels)
+  basalt_gpu_test(NAME qsa_lora_parity COMMAND qsa_lora_parity)
+  set_tests_properties(qsa_lora_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  add_executable(routed_lora_parity tests/models/qwen4exp/kernels/routed_lora_parity.cpp)
+  target_include_directories(routed_lora_parity PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
+  target_link_libraries(routed_lora_parity PRIVATE model_qwen4exp_lora_kernels)
+  basalt_cpu_test(NAME routed_lora_plan_test COMMAND routed_lora_parity --plan-only)
+  basalt_gpu_test(NAME routed_lora_parity COMMAND routed_lora_parity)
+  set_tests_properties(routed_lora_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+  add_executable(lora_draft_state_test tests/models/qwen4exp/lora_draft_state_test.cpp)
+  target_include_directories(lora_draft_state_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  basalt_cpu_test(NAME lora_draft_state_test COMMAND lora_draft_state_test)
+  add_executable(lora_draft_window_parity tests/models/qwen4exp/kernels/lora_draft_window_parity.cpp)
+  target_include_directories(lora_draft_window_parity PRIVATE ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES})
+  target_link_libraries(lora_draft_window_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+  basalt_gpu_test(NAME lora_draft_window_parity COMMAND lora_draft_window_parity)
+  set_tests_properties(lora_draft_window_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+endif()
 # the v3 prompt attention and the decode attention (its NVFP4 tile decode) build in their own small static library for the arch-specific target, so its NVFP4 codes
 # convert with cvt.rn.f16x2.e2m1x2 (the pattern of the kernels_tile arch-specific target); model_qwen4exp_kernels
 # links it PUBLIC, so qsa_prompt_attn_parity and the engine still find it. It links kernels and kernels_cpu;

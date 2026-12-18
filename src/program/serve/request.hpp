@@ -224,7 +224,7 @@ protected:
     virtual void adopt_checkpoints() {}
     virtual void retain_image() {}
     virtual bool session_reset() { return true; }
-    virtual void draft_begin() {}
+    virtual void draft_begin(bool /*keep_live*/ = false) {}
     virtual void prompt_parts_reset() {}
 };
 

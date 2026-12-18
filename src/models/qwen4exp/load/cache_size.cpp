@@ -12,6 +12,7 @@
 #include "late_bytes.hpp"
 #include "context.hpp"
 #include "pin_plan.hpp"
+#include "../lora/bank.hpp"
 #include "split_budget.hpp"
 #include <chrono>
 #include <thread>
@@ -115,6 +116,10 @@ int cache_size(Context& context) {
     // Profiled slots are padded; sizing and allocation must charge the same stride.
     const uint64_t max_cache_blob = basalt::kernels::cpu::expert_layout().max_blob;
     const uint64_t cache_slot_bytes = profile.empty() ? max_cache_blob : (max_cache_blob + 255) / 256 * 256;
+    // Ordinary LoRA factors, scratch and the graph descriptors are already reflected in free VRAM.
+    // The routed factors stay on the host; leave room only for their later mapping.
+    // Counted with everything else the start allocates after the cache (late_b); 0 without a LoRA bank.
+    const uint64_t lora_map = context.lora_bank ? lora::Bank::late_vram() : 0;
     const bool auto_cache = o.expert_cache < 0;
     if (o.expert_cache < 0) {
         // the prompt path's cuBLAS handle is made now, so the free figure below already has its device memory out
@@ -174,7 +179,8 @@ int cache_size(Context& context) {
         // most rows that leave them all resident, else up to the device-planned MoE tail's cap on partial-resident cards
         const auto window_b = [&](int rows) -> int64_t { return (int64_t) window_bytes(la, rows); };
         const LateBytes bare = late_bytes(la, 0, 0, false);   // all but the windows and their graphs
-        const int64_t fixed = reserve_b + ((int64_t) prefill_mib << 20) + (int64_t) (bare.held() + bare.first) + gs_b;
+        const int64_t fixed =
+            reserve_b + ((int64_t) prefill_mib << 20) + (int64_t) (bare.held() + bare.first) + gs_b + (int64_t) lora_map;
         const int want = basalt::kernels::verify_window_rows(o.batch, o.spec);
         const int rows = auto_window_rows(o.batch, o.spec, K, batch_windows, multi_gpu, (int64_t) free_b - fixed,
                                           (int64_t) expert_total_bytes, window_b);
@@ -200,7 +206,8 @@ int cache_size(Context& context) {
         }
         if (rows < want)
             basalt::log::info("basalt generate", "batch windows: %d rows (%d would leave experts out of VRAM)", rows, want);
-        const int64_t base_b = reserve_b + ((int64_t) prefill_mib << 20) + (int64_t) lb.held() + gs_b + first_b;
+        const int64_t base_b =
+            reserve_b + ((int64_t) prefill_mib << 20) + (int64_t) lb.held() + gs_b + first_b + (int64_t) lora_map;
         // page-locked host memory takes device memory for its mapping (pin_mapping_bytes), for what a server locks after
         // this (pin_plan.hpp): the RAM copy of the experts and the checkpoint pool
         if (o.serve) {
@@ -221,7 +228,8 @@ int cache_size(Context& context) {
             basalt::platform::HostMemory hm;
             pf.ram_known = basalt::platform::host_available_memory(hm);
             pf.pinnable = hm.pinnable;
-            pf.ram_reserve = basalt::core::plan_reserve(basalt::platform::ram_reserve());
+            pf.ram_reserve = context.lora_bank ? o.resident_headroom
+                                               : basalt::core::plan_reserve(basalt::platform::ram_reserve());
             if (o.prompt_cache > 0) {
                 uint64_t bytes = 0;
                 std::vector<uint64_t> parts;
@@ -239,7 +247,7 @@ int cache_size(Context& context) {
         }
         // the log's figures: the draft head on its own, what the rest of the start loads, what the first requests add
         o.first_request_bytes = first_b;
-        int64_t late_b = (int64_t) (lb.held() - lb.draft_bind) + gs_b + first_b;
+        int64_t late_b = (int64_t) (lb.held() - lb.draft_bind) + gs_b + first_b + (int64_t) lora_map;
         int64_t reserve = reserve_b + ((int64_t) prefill_mib << 20) + draft_bind + late_b;
         const int64_t blob = (int64_t) cache_slot_bytes;
         int64_t slots = ((int64_t) free_b - reserve) / blob;
@@ -350,7 +358,8 @@ int cache_size(Context& context) {
         basalt::core::gpu_mem_info(&free_b, &total_b);
         const auto& lay = basalt::kernels::cpu::expert_layout();
         const uint64_t budget = (uint64_t) o.expert_cache * cache_slot_bytes;   // what the uniform sizing granted
-        const size_t free_room = free_b > ((size_t) o.vram_reserve_mib << 20) ? free_b - ((size_t) o.vram_reserve_mib << 20) : 0;
+        const size_t keep = ((size_t) o.vram_reserve_mib << 20) + lora_map;
+        const size_t free_room = free_b > keep ? free_b - keep : 0;
         std::vector<int64_t> blobs;
         blobs.reserve(profile.size());
         for (const auto& pr : profile) blobs.push_back((int64_t) lay.blob_size(pr.first, pr.second));

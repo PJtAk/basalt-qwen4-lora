@@ -22,6 +22,7 @@
 #include "pin_plan.hpp"
 #include "split_budget.hpp"
 #include "window_rows.hpp"
+#include "../lora/bank.hpp"
 #include "models/qwen4exp/cli/kv_batch.hpp"
 #include "models/qwen4exp/cli/options.hpp"
 #include "basalt/platform/file.hpp"
@@ -392,6 +393,11 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         p.host.pinned += 2 * book;
     }
     c.workspace += core::cuda_malloc_bytes((uint64_t) n_vocab * 4);   // the logits
+    if (!o.lora_root.empty()) {
+        c.workspace += core::cuda_malloc_bytes(lora::Bank::ordinary_bytes(o.lora_vram_mib) + lora::Device::overhead()) +
+                       lora::Bank::late_vram();
+        p.host.pinned += lora::Device::kRoutedBytes;   // peak, when a routed adapter has been loaded
+    }
     // the MTP drafter where the block drafter does not run (run_engine): its K/V on CUDA0 counts toward the KV floor
     const bool has_mtp = !srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty();
     const core::ModelGeometry draft = has_mtp && !dflash2 ? core::MtpDrafter::draft_geometry(core::MtpFiles::from(srcs), g) : core::ModelGeometry{};

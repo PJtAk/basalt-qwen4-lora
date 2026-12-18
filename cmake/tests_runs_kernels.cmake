@@ -249,6 +249,12 @@ if(Python3_Interpreter_FOUND)
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/flag_table_test.py
                             $<TARGET_FILE:flag_dump>)
     set_tests_properties(flag_table_test PROPERTIES TIMEOUT 60)
+    if(BASALT_MODEL_QWEN4EXP)
+      basalt_cpu_test(NAME lora_cache_flags_test
+                      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/lora_cache_flags.py
+                              $<TARGET_FILE:flag_dump>)
+      set_tests_properties(lora_cache_flags_test PROPERTIES TIMEOUT 60)
+    endif()
     # --gap-warnings: its value is consumed and checked while parsing, with no model and no GPU
     basalt_cpu_test(NAME gap_warnings_flag_test
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/program/gap_warnings_flag_test.py
@@ -421,6 +427,8 @@ add_executable(gdn_chunk_parity tests/models/qwen4exp/prefill/gdn_chunk_parity.c
 target_link_libraries(gdn_chunk_parity PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
 target_include_directories(gdn_chunk_parity PRIVATE ${CMAKE_SOURCE_DIR}/include)
 basalt_gpu_test(NAME gdn_chunk_parity COMMAND gdn_chunk_parity)
+basalt_gpu_test(NAME gdn_lora_parity COMMAND gdn_chunk_parity --lora-only)
+set_tests_properties(gdn_lora_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 # the hyper-connection reads and prompt-path products on matrices held only as 8-bit copies
 # against the bf16 ones (GPU, synthetic, no model; --bench adds timings)
 add_executable(hc8_parity tests/models/qwen4exp/kernels/hc8_parity.cpp)
@@ -447,6 +455,11 @@ add_executable(shared_expert_parity tests/models/qwen4exp/kernels/shared_expert_
 target_include_directories(shared_expert_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(shared_expert_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME shared_expert_parity COMMAND shared_expert_parity --selftest)
+add_executable(shared_lora_parity tests/models/qwen4exp/kernels/shared_lora_parity.cpp)
+target_include_directories(shared_lora_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(shared_lora_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME shared_lora_parity COMMAND shared_lora_parity)
+set_tests_properties(shared_lora_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 
 # the MoE half of a decode layer: the engine's launch sequence against the persistent experts kernel (GPU, synthetic)
 if(BASALT_BUILD_BENCH)

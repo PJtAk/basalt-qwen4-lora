@@ -19,6 +19,8 @@
 // input and uses the BF16 MMVF plus an FP32 sigmoid. Native projection overrides independently select CUDA Q8_1
 // MMVQ and FP32 SwiGLU.
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/models/qwen4exp/shape.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/f16_bits.hpp"
@@ -98,20 +100,43 @@ __global__ void sigmoid_scale_rows_kernel(float* __restrict__ out, const float* 
     }
 }
 
+using models::qwen4exp::lora::Target;
+
+bool adapt_down(const NativeSharedWeights& nw, void* stream) {
+    return nw.lora && nw.lora->may_add(nw.layer, Target::SharedDown, stream);
+}
+
+// Gate scratch is free after the down product. Fused paths leave gate and up there; reconstruct the
+// identical FP32 SwiGLU values, not the down weight's quantized activation. A null up means gate already
+// holds the intermediate. Both terms pass through the caller's single scalar gate, here or in the combine.
+void shared_down_delta(const NativeSharedWeights& nw, float* gate, const float* up, float* out, int64_t n_ff,
+                       int64_t n_embd, int n_tok, void* stream) {
+    if (!adapt_down(nw, stream)) return;
+    if (n_ff != models::qwen4exp::kA3b.ff || n_embd != models::qwen4exp::kA3b.embd)
+        throw std::invalid_argument("shared expert LoRA: expected Qwen4-35B-A3B geometry");
+    if (up) {
+        const int n = (int) n_ff * n_tok;
+        native_swiglu_kernel<<<(n + THREADS - 1) / THREADS, THREADS, 0, (cudaStream_t) stream>>>(gate, up, gate, n);
+    }
+    std::string err;
+    if (!nw.lora->add(nw.layer, Target::SharedDown, gate, out, n_tok, stream, err)) throw std::runtime_error(err);
+}
+
 constexpr bool fused_swiglu_q81_enabled() { return true; }
 // rows a shared_expert_multi call runs at once (the products' column cap); a chunk's down input takes its own rows of
 // x's q8_1 (n_ff <= n_embd)
 constexpr int kSharedMultiRows = 320;
 // silu(gate) * up into the down projection: one launch where the down rows are int8 (each block quantizes the input
 // itself, the same bits), else the q8_1 kernel and the projection
-void swiglu_down(const NativeSharedWeights& nw, const float* gate, const float* up, float* out, int64_t n_ff,
+void swiglu_down(const NativeSharedWeights& nw, float* gate, const float* up, float* out, int64_t n_ff,
                  int64_t n_embd, int n_tok, void* stream) {
     if (nw.down_type == kNativeI8Row && native_i8row_swiglu_down_supported((int) n_ff, n_tok, nw.down_data)) {
         native_i8row_swiglu_down(gate, up, nw.down_data, out, (int) n_ff, (int) n_embd, n_tok, stream);
-        return;
+    } else {
+        native_swiglu_quantize_q8_1(gate, up, nw.q8_1, (int) n_ff, n_tok, stream);
+        native_mmvq(nw.down_type, nw.down_data, nw.q8_1, out, (int) n_ff, (int) n_embd, n_tok, stream);
     }
-    native_swiglu_quantize_q8_1(gate, up, nw.q8_1, (int) n_ff, n_tok, stream);
-    native_mmvq(nw.down_type, nw.down_data, nw.q8_1, out, (int) n_ff, (int) n_embd, n_tok, stream);
+    shared_down_delta(nw, gate, up, out, n_ff, n_embd, n_tok, stream);
 }
 }  // namespace
 
@@ -131,7 +156,9 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
     if (n_tok < 1 || n_ff > n_embd || !nw.q8_1 || !nw.gate_data || !nw.up_data || !nw.down_data || !stream)
         throw std::invalid_argument("shared_expert_multi: needs tokens, native weights, scratch and a stream");
     cudaStream_t cs = (cudaStream_t) stream;
-    if (n_tok == 1 && native_shexp_q6k_ok(nw.gate_type, nw.up_type, nw.down_type, (int) n_embd, (int) n_ff)) {
+    // The Q6_K shortcut fuses the scalar gate into down, leaving nowhere to add an ungated delta.
+    if (n_tok == 1 && native_shexp_q6k_ok(nw.gate_type, nw.up_type, nw.down_type, (int) n_embd, (int) n_ff) &&
+        !adapt_down(nw, stream)) {
         if (gate_inp_bf16 == nullptr) throw std::invalid_argument("shared_expert_multi: the fused one-token path dots its gate");
         native_shexp_q6k(x, nw.q8_1, nw.gate_data, nw.up_data, nw.down_data, gate_inp_bf16, gate, up, g, out, (int) n_embd,
                          (int) n_ff, stream);
@@ -295,6 +322,7 @@ void shared_expert(const uint8_t* x_q8_0, const uint8_t* x_q8k, const SForm& gat
             quantize_q8_0(gate, h_q8_0, n_ff, stream);
             gemv(down_form, down_codes, down_scales, down_off, h_q8_0, h_q8k, out, n_ff, n_embd);
         }
+        if (native) shared_down_delta(*native, gate, nullptr, out, n_ff, n_embd, 1, stream);
     }
 
     // the per-token scalar gate, then the multiply.  Note the gate is computed from `x`, the ORIGINAL hidden

@@ -104,6 +104,13 @@ bool Prefill::Run::Chunk::Experts::mx8_flat() {
         }
         core::progress_beat();
         mx8_products(p, t, off_dev + e0, T * K, m.src_dev, T, T * K, f.down_off, m.Dm, m.cs);
+        if (routed) {
+            static_assert(mxfp8::kTableMax <= routed_lora::RoutedPrompt::limit);
+            routed_lora::RoutedPrompt plan;
+            plan.n = t.n; plan.rows = (int) (T * K); plan.bounds = off_dev + e0;
+            for (int i = 0; i < t.n; ++i) plan.expert[i] = e0 + i;
+            if (!add_routed_prompt(routed, plan, p.hf, m.Dm, routed_lora::PromptRows::F32, m.cs, err)) return false;
+        }
         if (k > k0) {
             const int rel = (int) ((k - 1) % (size_t) m.ring);
             cudaEventRecord(m.used[rel], m.cs);
@@ -125,6 +132,13 @@ void Prefill::Run::Chunk::Experts::Group::mx8_flush() {
     // prepare_products' absolute bounds of the walk's experts: the group's rows are contiguous
     const int64_t rows = m.bounds_host[fp4_j0 + (size_t) fp4_n] - m.bounds_host[fp4_j0];
     mx8_products(p, t, m.bounds_dev + fp4_j0, rows, m.src_dev, T, T * K, lay.fmt[(size_t) l].down_off, m.Dm, m.cs);
+    if (experts.routed) {
+        routed_lora::RoutedPrompt plan;
+        plan.n = t.n; plan.rows = (int) rows; plan.bounds = m.bounds_dev + fp4_j0;
+        for (int i = 0; i < t.n; ++i) plan.expert[i] = order[fp4_j0 + i];
+        if (!add_routed_prompt(experts.routed, plan, p.hf, m.Dm, routed_lora::PromptRows::F32, m.cs, err))
+            routed_ok = false;
+    }
     if (gg_nslots > 0) {   // the blobs are read: give the ring slots back
         const int rel_slot = gg_slots[gg_nslots - 1];
         cudaEventRecord(m.used[rel_slot], m.cs);
@@ -142,7 +156,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mx8(size_t j, const uint8_t* b
     // waited for before its expert joins); the streamed walk gives each slot back after its own expert
     if (!stream_all && j % MMQ_GROUP != MMQ_GROUP - 1 && j + 1 < order.size()) return true;
     mx8_flush();
-    return true;
+    return routed_ok;
 }
 
 }  // namespace basalt::prefill

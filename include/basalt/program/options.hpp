@@ -94,6 +94,7 @@ struct CommonOptions {
     /// continues in slot <slot> of the batch windows (`BT <slot> <id> [<id> ...]` lines, then `BDONE <slot> ...`).
     /// A served start runs --max-running slots, 1 when unset (ModelAdapter::pooled_slots).
     int batch = 0;
+    std::string lora_root;           ///< --serve: trusted directory of local adapter subdirectories (empty: off)
     /// --max-running N: the most requests a model that batches runs at once (vLLM's max_num_seqs; 0: unset, one). The
     /// model sizes its batch windows and slot buffers from it (model::batch_window_rows).
     int max_running = model::flag_default::max_running;

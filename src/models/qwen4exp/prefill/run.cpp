@@ -31,6 +31,10 @@ bool Prefill::Run::execute() {
     // the MMQ row table lives in the borrowed cache slots, which the refill after a prompt overwrites with experts:
     // write it again for every prompt (a layout is reused as long as the chunk and the slots are the same)
     if (m.ids_identity != nullptr) mmq::iota(m.ids_identity, m.T * K, m.cs);
+    if (m.bad_lora_scale && cudaMemsetAsync(m.bad_lora_scale, 0, sizeof(int32_t), m.cs) != cudaSuccess) {
+        err = "prefill: resetting the routed LoRA scale check failed";
+        return false;
+    }
     // The PLE rows of a chunk are read from the model file on the host (an SSD read per missed row): the chunk
     // after this one is read on a thread while the GPU runs this one, into the other of two buffers.  The rows
     // depend only on the tokens (the two before a position name its n-grams), so this is the same data.
@@ -81,6 +85,13 @@ bool Prefill::Run::finish() {
     if (!core::cuda_drain_error("an error was first seen after the prompt read's last layer")) {
         err = "prefill: a CUDA error was pending after the last layer";
         return false;
+    }
+    if (m.bad_lora_scale) {
+        int32_t bad = 0;
+        if (core::device_copy(&bad, m.bad_lora_scale, sizeof(bad), cudaMemcpyDeviceToHost) != cudaSuccess || bad) {
+            err = "prefill: cannot recover routed LoRA inputs from the NVFP4 down scale";
+            return false;
+        }
     }
     static const bool tp_check = basalt::core::exp_flag("qsa_two_pass_check", 0) != 0 &&
                                  basalt::core::exp_flag("qsa_select_3x", 0) == 0;

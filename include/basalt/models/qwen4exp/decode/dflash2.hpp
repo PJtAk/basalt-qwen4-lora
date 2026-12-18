@@ -97,6 +97,12 @@ public:
     bool rings_for(int sess, std::string& err);
     /// A slot copy leaves its drafter's rings behind. Start attention at the copied position; 0 clears the floor.
     void forget_before(int sess, int64_t pos);
+    /// The target may have resumed without our taps. Only newly committed
+    /// rows (at their original absolute positions) belong to this request.
+    void begin_lora_request(int sess, int64_t resume) {
+        forget_before(sess, resume);
+        vocab_map_.clear_context();
+    }
     /// Keep a copied slot's history contiguous when a prompt chunk only commits its tail.
     void skip_prompt_gap(int sess, int64_t tail);
     /// The target's head (Q8_0 rows the native MMVQ takes) and its vocabulary.

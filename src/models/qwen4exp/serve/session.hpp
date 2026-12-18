@@ -24,6 +24,11 @@ public:
     bool prefill_mixed_images() const override { return !e_.mrope_host.empty(); }
     int prefill_mixed_chunk_rows() const override { return (int) std::max<int64_t>(e_.o.prefill_chunk, 0); }
     basalt::model::Result prepare() override;
+    bool supports_lora() const override;
+    bool load_lora(uint64_t generation, const std::string& path, std::string& err) override;
+    bool unload_lora(uint64_t generation, std::string& err) override;
+    bool set_lora(uint64_t generation, std::string& err) override;
+    void begin_lora_draft(int64_t resume, bool keep_live = false) override;
     int batch_rows() const override;
     int batch_capacity() const override;
     int round_rows(int slots) const override;

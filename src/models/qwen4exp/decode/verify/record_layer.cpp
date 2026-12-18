@@ -13,6 +13,7 @@
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/mid_chain.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
@@ -157,6 +158,15 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // window CUDA0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
     const bool gs_split = gs_ring && !v_.batch_rec_;
+    // Both the mid chain and the separate recurrence can keep the gated FP32 input to ssm_out.
+    // The slot must survive graph capture even when recording with the base selected.
+    constexpr auto gdn_out = models::qwen4exp::lora::Target::GdnOut;
+    const bool adapt_gdn = g.lora && !is_qsa_layer(g, l) && g.lora->may_add(l, gdn_out, cs);
+    if (adapt_gdn && gs_split) {
+        err = "GDN LoRA cannot use a split output projection";
+        return false;
+    }
+    float* norm_out = adapt_gdn ? v_.y_ : nullptr;
     // a GDN layer's middle as one persistent kernel (mid_chain.hpp) between the layer's two hc reads: the qkv + z pair,
     // the recurrence and the output projection, bitwise the kernels it replaces
     bool mid_ok = false;
@@ -177,6 +187,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             ma.wq = wqkv->native_data; ma.wz = wg->native_data; ma.wo = wout->native_data;
             ma.type_q = wqkv->native_type; ma.type_z = wg->native_type; ma.type_o = wout->native_type;
             DecRecArgs& ra = ma.rec;
+            ra.y = norm_out;
             ra.state = ss.gdn_state + (size_t) (gi - ss.gdn_ord0) * gdn_floats;
             ra.qkv = v_.qkv_L_ + (size_t) gi * MT * C; ra.conv_w = (const float*) wc->data; ra.x = v_.mixed_;
             ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
@@ -277,7 +288,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         if (mid_ok) {
             // the middle ran in the mid chain
         } else if (!is_qsa_layer(g, l)) {
-            if (!gdn(l, v, read_q8, gs_split)) return false;
+            if (!gdn(l, v, read_q8, gs_split, norm_out)) return false;
         } else {
             if (!qsa(l, v, read_q8)) return false;
         }
@@ -285,6 +296,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         err = "verify layer " + std::to_string(l) + ": " + e.what();
         return false;
     }
+    if (adapt_gdn && !g.lora->add(l, gdn_out, norm_out, v_.bo_, n, cs, err)) return false;
     if (gs_split)   // the peer's key heads added after CUDA0's
         dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
     else if (gs_ring)
@@ -480,6 +492,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         nsw.up_type = wsu->native_type; nsw.up_data = wsu->native_data;
         nsw.down_type = wsd->native_type; nsw.down_data = wsd->native_data;
         nsw.q8_1 = sh_fork ? v_.sh_xq_ : v_.xq_;
+        nsw.lora = g.lora;
+        nsw.layer = l;
         {
         try {
             PdlScope psh(false);   // the side chain's kernels follow each other

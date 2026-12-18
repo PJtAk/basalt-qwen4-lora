@@ -88,6 +88,12 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp16(size_t j, const uint8_t* 
     m.gemm.f16(m.Xs + o0 * N, m.dq_gu[q], m.GU + o0 * 2 * FF, ne, 2 * FF, N);
     swiglu_interleaved(m.GU + o0 * 2 * FF, m.Hh + o0 * FF, ne, m.cs);
     m.gemm.f16(m.Hh + o0 * FF, m.dq_d[q], m.Dm + o0 * N, ne, N, FF);
+    if (experts.routed) {
+        routed_lora::RoutedPrompt p;
+        p.n = 1; p.rows = (int) ne; p.expert[0] = e;
+        if (!add_routed_prompt(experts.routed, p, m.Hh + o0 * FF, m.Dm + o0 * N,
+                               routed_lora::PromptRows::F16, m.cs, err)) return false;
+    }
     if (m.dq_live) cudaEventRecord(m.dq_free[q], m.cs);   // both of this slot's weights are read
     return true;
 }

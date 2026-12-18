@@ -95,6 +95,14 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         }
         if (o.drafter == "mtp" && !has_mtp) return fatal_start_error(o.model + " has no MTP drafter");
         if (dmtp_on) {
+            // DMTP's separate block rings have no attention floor. Apply this
+            // also to auto-selection, before any budget is earmarked for RAM.
+            if (!o.lora_root.empty() && (!o.spec_given || o.spec >= 2)) {
+                if (o.prompt_cache > 0) basalt::log::warn("basalt serve", "runtime LoRA + DMTP: prefix reuse off");
+                o.prompt_cache = 0;
+                o.conversation_cache_mib = o.conversation_cache_prefault_mib = 0;
+                o.conversation_cache_slots = 0;
+            }
             o.dmtp = o.model;
             o.mtp = o.model;   // the DMTP round runs the MTP for T1 beside the block
         }

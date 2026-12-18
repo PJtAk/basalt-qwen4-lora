@@ -6,6 +6,7 @@
 #include "basalt/model/flag_table.hpp"
 #include "basalt/model/flags.hpp"
 #include "basalt/model/route_flags.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/options.hpp"
 
 #include <algorithm>
@@ -26,6 +27,16 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     basalt::core::Diag& diag = basalt::core::diagnostics();
     const std::string text = value.text != nullptr ? value.text : "";
     switch (row.id) {
+    case Flag::lora_vram_mib: {
+        const auto limit = lora::Device::max_bytes() >> 20;
+        if (value.number < 1 || (size_t) value.number > limit) {
+            basalt::log::error("basalt", "--lora-vram-mib needs an integer from 1 to %zu", limit);
+            code = 2;
+            return true;
+        }
+        o.lora_vram_mib = (int) value.number;
+        break;
+    }
     case Flag::prompt_cache_every: o.prompt_cache_every = value.number; break;
     case Flag::dump_residual: o.dump_residual = text; break;
     case Flag::dump_mixed: o.dump_mixed = text; break;
@@ -163,6 +174,10 @@ const model::KvFormats& kv_formats() {
 std::optional<int> finish_flags(Options& o) {
     if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt generate")) return code;
     if (o.kv.empty()) o.kv = model::kv_default(kv_formats());
+    if (o.lora_vram_mib && o.lora_root.empty()) {
+        basalt::log::error("basalt", "--lora-vram-mib requires --lora-root");
+        return 2;
+    }
     if (o.diag_gpu_check) {
         basalt::log::error("basalt generate", "--diag-gpu-check does not run in Qwen3.8-Flash-Next's serving engine; tools/gpu_identity.py compares its greedy tokens");
         return 2;

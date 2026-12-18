@@ -25,6 +25,8 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/load/split.cpp
   src/models/qwen4exp/load/dense_i8.cpp
   src/models/qwen4exp/load/helpers.cpp
+  src/models/qwen4exp/lora/peft.cpp
+  src/models/qwen4exp/lora/bank.cpp
   src/models/qwen4exp/load/model.cpp
   src/models/qwen4exp/load/layer_plan.cpp
   src/models/qwen4exp/load/weights.cpp
@@ -76,7 +78,8 @@ if(_qwen4exp_cuobjdump)
   set(_qwen4exp_kernel_archives
     core kernels kernels_tile window_gemm fp8_tma mmq
     prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 vision_cuda
-    model_qwen4exp_kernels model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
+    model_qwen4exp_kernels model_qwen4exp_lora_kernels model_qwen4exp_hc_fp8_mix
+    model_qwen4exp_prefill model_qwen4exp_moe_fused)
   set(_qwen4exp_stack_inputs)
   foreach(_archive IN LISTS _qwen4exp_kernel_archives)
     list(APPEND _qwen4exp_stack_inputs "$<TARGET_FILE:${_archive}>")
@@ -95,6 +98,22 @@ if(_qwen4exp_cuobjdump)
   target_compile_definitions(model_qwen4exp PRIVATE BASALT_QWEN4EXP_HAS_KERNEL_STACK)
 endif()
 if(BUILD_TESTING)
+  add_executable(qwen4exp_lora_peft_test tests/models/qwen4exp/lora_peft_test.cpp src/models/qwen4exp/lora/peft.cpp)
+  basalt_embed_manifest(qwen4exp_lora_peft_test)
+  target_include_directories(qwen4exp_lora_peft_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qwen4exp_lora_peft_test PRIVATE warnings)
+  basalt_cpu_test(NAME qwen4exp_lora_peft_test COMMAND qwen4exp_lora_peft_test)
+  add_executable(qwen4exp_lora_cpu_test tests/models/qwen4exp/lora_cpu_test.cpp)
+  target_link_libraries(qwen4exp_lora_cpu_test PRIVATE model_qwen4exp_engine kernels_cpu)
+  basalt_cpu_test(NAME qwen4exp_lora_cpu_test COMMAND qwen4exp_lora_cpu_test)
+  set_tests_properties(qwen4exp_lora_cpu_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+  add_executable(qwen4exp_lora_bank_test tests/models/qwen4exp/lora_bank_test.cpp
+    src/models/qwen4exp/lora/peft.cpp src/models/qwen4exp/lora/bank.cpp)
+  basalt_embed_manifest(qwen4exp_lora_bank_test)
+  target_include_directories(qwen4exp_lora_bank_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(qwen4exp_lora_bank_test PRIVATE kernels_cpu platform warnings)
+  basalt_cpu_test(NAME qwen4exp_lora_bank_test COMMAND qwen4exp_lora_bank_test)
+  set_tests_properties(qwen4exp_lora_bank_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
   # a peer's deal: the experts the main card lacks, then copies of its coldest in the room left (CPU only)
   add_executable(qwen4exp_peer_deal_test tests/models/qwen4exp/load/peer_deal_test.cpp src/model/multi_gpu.cpp
                  src/model/peer_hooks.cpp src/model/split_hooks.cpp)

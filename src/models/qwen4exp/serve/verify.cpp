@@ -266,6 +266,7 @@ int Engine::capture_windows() {
         mtp.set_max_drafts(1);
         mtp.set_capture_hidden(true);
     }
+    if (mtp_on && lora_bank) mtp.isolate_requests();   // the graphs read the current floor from each step
     if (mtp_on && !mtp.prewarm(err)) {
         basalt::log::error("basalt serve", "capturing the draft graphs failed: %s", err.c_str());
         return 1;

@@ -85,6 +85,12 @@ public:
         n_rows_ = 0;
     }
 
+    void clear_context() {
+        if (!on()) return;
+        const std::lock_guard<std::mutex> lock(ctx_mu_);
+        ctx_.clear_context();
+    }
+
     /// Notes a prompt's latest unlisted tokens into the context ring (safe beside concurrent `send` calls).
     void note_prompt(const int32_t* ids, int64_t n) {
         if (map_ == nullptr || ids == nullptr) return;

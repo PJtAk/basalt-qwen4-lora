@@ -78,6 +78,17 @@ bool Prefill::Run::Chunk::Experts::fp4_fused() {
         }
         core::progress_beat();
         fp4::run_batch(b, m.cs);
+        if (routed) {
+            static_assert(fp4::kMaxBatch <= routed_lora::RoutedPrompt::limit);
+            routed_lora::RoutedPrompt p;
+            p.n = b.n; p.rows = (int) b.total_rows; p.bounds = b.bounds; p.bad_scale = m.bad_lora_scale;
+            for (int i = 0; i < p.n; ++i) {
+                p.expert[i] = e0 + i;
+                p.down_scale[i] = reinterpret_cast<const float*>(b.blob[i] + b.tail_off) + 2;
+            }
+            const auto kind = tma ? routed_lora::PromptRows::BF16ToBF16 : routed_lora::PromptRows::BF16;
+            if (!add_routed_prompt(routed, p, b.h_bf16, m.Dm, kind, m.cs, err)) return false;
+        }
         if (k > k0) {
             const int rel = (int) ((k - 1) % (size_t) m.ring);
             cudaEventRecord(m.used[rel], m.cs);
@@ -106,7 +117,28 @@ void Prefill::Run::Chunk::Experts::Group::fp4_flush() {
     fg.h = m.H; fg.dm = m.Dm;
     fg.n_embd = (int) N; fg.ff = (int) FF;
     fg.a4h = fp.a4h; fg.gsh = fp.gsh; fg.toh = fp.toh; fg.rel = fp.rel;
-    fp4::run_group(fg, (int64_t) group_rows_cap((size_t) m.T), m.cs);
+    const int64_t cap = (int64_t) group_rows_cap((size_t) m.T);
+    if (!experts.routed) fp4::run_group(fg, cap, m.cs);
+    else for (int i0 = 0; i0 < fg.n;) {
+        // H is recycled by the next run. Read this run and the blobs' scale
+        // tails before the expert ring can publish their slots to the issuer.
+        static_assert(fp4::kMaxExperts <= routed_lora::RoutedPrompt::limit);
+        routed_lora::RoutedPrompt p;
+        p.n = fp4::run_length(fg, i0, cap);
+        p.bounds = fg.bounds_dev + i0; p.h_start = fg.bounds_host[i0];
+        p.rows = fg.bounds_host[i0 + p.n] - p.h_start;
+        p.bad_scale = m.bad_lora_scale;
+        for (int i = 0; i < p.n; ++i) {
+            p.expert[i] = order[fp4_j0 + i0 + i];
+            p.down_scale[i] = reinterpret_cast<const float*>(fg.blob[i0 + i] + fg.tail_off) + 2;
+        }
+        fp4::run_experts(fg, i0, p.n, m.cs);
+        if (!add_routed_prompt(experts.routed, p, fg.h, fg.dm, routed_lora::PromptRows::F32, m.cs, err)) {
+            routed_ok = false;
+            break;
+        }
+        i0 += p.n;
+    }
     if (gg_nslots > 0) {   // the blobs are read: give the ring slots back
         const int rel_slot = gg_slots[gg_nslots - 1];
         cudaEventRecord(m.used[rel_slot], m.cs);
@@ -125,7 +157,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_fp4(size_t j, const uint8_t* b
     if ((group_gather || !stream_all) && j % MMQ_GROUP != MMQ_GROUP - 1 && j + 1 < order.size())
         return true;
     fp4_flush();
-    return true;
+    return routed_ok;
 
 }
 

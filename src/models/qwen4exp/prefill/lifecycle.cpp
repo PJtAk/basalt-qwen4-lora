@@ -62,6 +62,7 @@ void Prefill::release() {
     for (void* p : impl_->owned) cudaFree(p);
     impl_->owned.clear();
     impl_->tok_dev = nullptr;
+    impl_->bad_lora_scale = nullptr;
     impl_->hist = nullptr;
     impl_->ident_table = nullptr;
     impl_->guess_ids = nullptr;
@@ -100,11 +101,13 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         }
     if (next_ != nullptr) m.hand_rows = std::max(m.hand_rows, chunk);
     if (m.tok_dev == nullptr) {
-        if (const cudaError_t e = cudaMalloc((void**) &m.tok_dev, (size_t) chunk * sizeof(int32_t)); e != cudaSuccess) {
+        const size_t words = (size_t) chunk + (g.lora ? 1 : 0);
+        if (const cudaError_t e = cudaMalloc((void**) &m.tok_dev, words * sizeof(int32_t)); e != cudaSuccess) {
             err = std::string("prefill: the token id buffer (") + cudaGetErrorString(e) + ")";
             return false;
         }
         m.owned.push_back(m.tok_dev);
+        if (g.lora) m.bad_lora_scale = m.tok_dev + chunk;
         m.tok_host.resize((size_t) chunk);
     }
     if (cudaStreamCreateWithFlags(&m.copy, cudaStreamNonBlocking) != cudaSuccess) { err = "prefill: copy stream"; return false; }

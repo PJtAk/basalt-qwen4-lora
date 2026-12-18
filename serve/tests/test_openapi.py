@@ -20,7 +20,7 @@ TEMPLATE = ROOT / "serve/chat_template.jinja"
 COVERED = set(POST_ONLY_PATHS) | {
     "/v1/models", "/v1/models/{model}", "/health", "/metrics", "/props", "/slots", "/status", "/v1/status",
     "/v1/load", "/v1/unload", "/sleep", "/wake", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/answer_now",
-    "/apply-template",
+    "/apply-template", "/v1/lora_adapters",
 }
 
 

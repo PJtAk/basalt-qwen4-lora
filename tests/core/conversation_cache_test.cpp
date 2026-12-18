@@ -692,6 +692,73 @@ int run_conversation_cache_test() {
               "different pictures do not skip parking");
     }
     {
+        // Identical ids and checkpoint boundaries are not interchangeable across adapter loads.
+        constexpr uint64_t base = 0, first = 7, second = (uint64_t{1} << 40) + first, reload = 8;
+        const std::vector<int32_t> next{1, 2, 3, 4}, branch{1, 2, 9};
+        const auto tagged = [](uint64_t generation, uint8_t tag) {
+            SavedConversation s = image({1, 2, 3});
+            s.adapter_generation = generation;
+            s.live.state_a[0] = tag;
+            s.checkpoints.push_back(image({1, 2}).live);
+            s.checkpoints.front().state_a[0] = tag;
+            s.kv.emplace_back();
+            s.kv.front().k.resize(16, tag);
+            s.kv.front().v.resize(16, tag);
+            return s;
+        };
+        ConversationCache cache(1 << 20, 3);
+        cache.set_lock(&kFakeLock, 1 << 20);
+        check(cache.put(tagged(base, 1)) && !cache.best(next, {}, true, first).tokens,
+              "base image cannot seed a loaded adapter");
+        check(cache.put(tagged(first, 2)) && cache.put(tagged(second, 3)) && cache.size() == 3,
+              "a shared checkpoint does not supersede another generation's image");
+        const auto sample = tagged(first, 2);
+        const auto cover = cache.covers_park(sample.live.ids, {}, sample.checkpoints, true, first);
+        check(cover && !cache.covers_park(sample.live.ids, {}, sample.checkpoints, true, reload),
+              "park coverage requires the same adapter generation");
+        check(cache.refresh_park(*cover, sample.live.ids, {}, sample.checkpoints, true) == 0 &&
+              cache.size() == 3 && !cache.best(next, {}, false, first).tokens,
+              "refreshing one load preserves the other namespaces and cvec still matters");
+        const auto verify = [&](uint64_t generation, uint8_t tag) {
+            const auto full = cache.best(next, {}, true, generation);
+            const auto partial = cache.best(branch, {}, true, generation);
+            check(full.live && full.tokens == 3 && !partial.live && partial.tokens == 2 && full.index == partial.index,
+                  "both parked live and earlier checkpoint hits select the requested load");
+            auto hit = cache.take(full.index);
+            uint8_t k = 0, v = 0;
+            check(hit.adapter_generation == generation && hit.live.state_a.front() == tag &&
+                  hit.checkpoints.front().state_a.front() == tag &&
+                  hit.kv.front().k.read(&k, 0, 1) && hit.kv.front().v.read(&v, 0, 1) && k == tag && v == tag,
+                  "restored KV and running states come from one owner");
+            check(cache.put(std::move(hit)), "re-park after restore");
+        };
+        verify(base, 1);
+        verify(first, 2);
+        verify(second, 3);
+        verify(base, 1);
+        const size_t before = cache.bytes();
+        check(cache.erase_generation(first) == 1 && cache.erase_generation(first) == 0 &&
+              cache.bytes() < before && cache.locked_bytes() == 64 && cache.size() == 2,
+              "unload releases only its own image and page locks");
+        check(!cache.best(next, {}, true, first).tokens && !cache.best(branch, {}, true, reload).tokens,
+              "neither the retired generation nor a reload inherits the old checkpoints");
+        verify(second, 3);
+        verify(base, 1);
+        check(cache.put(tagged(reload, 4)) && cache.put(tagged(9, 5)) && cache.size() == 3 &&
+              !cache.best(next, {}, true, second).tokens && cache.best(next, {}, true).tokens == 3,
+              "all loads share the same bounded LRU; eviction is a cold miss, not another load's hit");
+        cache.clear();
+        check(cache.locked_bytes() == 0 && g_locked == 0, "generation eviction balances the range locks");
+
+        ConversationCache slot(0, 0);
+        slot.put_slot(tagged(first, 2), 1);
+        slot.put_slot(tagged(second, 3), 1);
+        check(slot.slot_size() == 1 && slot.superseded() == 0 && !slot.best(next, {}, true, first).tokens &&
+              slot.best(next, {}, true, second).tokens == 3, "the sole untiered slot respects generations and its limit");
+        check(slot.erase_generation(second) == 1 && !slot.slot_size() && !slot.bytes(),
+              "unload retires untiered slot accounting too");
+    }
+    {
         ConversationCache disabled(0,4), no_slots(1024,0);
         check(!disabled.enabled() && !no_slots.enabled(), "both disable switches");
         check(!disabled.put(image({1,2,3})) && !no_slots.put(image({1,2,3})), "disabled cache stores nothing");

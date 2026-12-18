@@ -9,6 +9,7 @@ import socket
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
@@ -39,6 +40,7 @@ from serve.api.openapi import docs_page, spec as openapi_spec
 POST_ONLY_PATHS = frozenset({
     "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
     "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount",
+    "/v1/load_lora_adapter", "/v1/unload_lora_adapter",
 })
 # OpenAI families this server has no route of at all: any path in one - the family or anything under it - is refused
 # as not implemented (501), the same way, rather than as an unknown URL. A family it partly serves is not here
@@ -72,6 +74,8 @@ OWN_PAGE_ROUTES = {
     "/v1/vram": "the VRAM reserve can be changed",
     "/v1/trace": "a trace dump can be written",
     "/v1/cache/clear": "the conversation cache can be emptied",
+    "/v1/load_lora_adapter": "LoRA adapters can be loaded",
+    "/v1/unload_lora_adapter": "LoRA adapters can be unloaded",
 }
 _CORS_HEADER_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z, ]+")
 TURN_POLL_S = 0.5                           # how soon a request waiting for its turn notices its client left
@@ -97,6 +101,7 @@ WEB_PATHS = frozenset({
     "/api/pricing", "/api/totals-reset", "/api/docs/search", "/api/docs/read", "/api/salty/config",
     "/load", "/unload", "/sleep", "/wake", "/models/load", "/models/unload",
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear",
+    "/v1/load_lora_adapter", "/v1/unload_lora_adapter",
 })
 WEB_PREFIXES = ("/web/", "/fonts/")
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
@@ -147,6 +152,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         # every header, body read and write carries the deadline, so no half-open client holds a thread forever
         disable_nagle_algorithm = True                      # streamed events go at once: no waiting for a coalesced segment
 
+        lora_binding = None                                # immutable pin through streaming or cancellation
         watch_done = None                                   # stops this request's disconnect watcher
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
@@ -182,6 +188,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             """A chat response names its request id."""
             if self.live is not None:
                 self.send_header("X-Request-Id", self.live.id)
+            if self.lora_binding is not None:
+                self.send_header("X-LoRA-Generation", str(self.lora_binding.generation))
             super().end_headers()
 
         def _open_live(self, rid: str, req: dict) -> None:
@@ -534,6 +542,12 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self._json(200, s)
             elif path == "/api/extra/version":
                 self._json(200, {"result": "KoboldCpp", "version": "1.122.1-basalt-raw"})
+            elif path == "/v1/lora_adapters":
+                if self._authorized():
+                    if router.multi or router.pools:
+                        return self._json(400, {"error": {"message": "LoRA needs a single model without replicas"}})
+                    svc = router.shown()
+                    self._json(200, {"object": "list", "data": svc.lora.rows(svc.engine)})
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
                     models = router.models()
@@ -611,6 +625,14 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 req = json.loads(self._body(body_limit) or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
+                if path in ("/v1/load_lora_adapter", "/v1/unload_lora_adapter"):
+                    if router.multi or router.pools:
+                        raise ValueError("LoRA needs a single model without replicas")
+                    self.svc = router.shown()
+                    self._take_turn()
+                    result = self.svc.lora.change(self.svc, req, load=path == "/v1/load_lora_adapter")
+                    self._json(200, result)
+                    return
                 if path in ("/sleep", "/wake"):
                     if req and set(req) != {"model"}:
                         raise ValueError('send an empty JSON object, or {"model": NAME}')
@@ -764,7 +786,16 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self.svc.request_ctx.path = path
                 self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
-                with document_sources(self._image_access()):   # a document by URL or path follows the image rules
+                if any(key.startswith(("lora_", "_lora")) for key in req):
+                    raise ValueError("use lora: NAME to select one loaded adapter")
+                pin = nullcontext()
+                if req.get("lora") is not None:
+                    if path not in ("/v1/chat/completions", "/v1/completions"):
+                        raise ValueError("LoRA is supported only on chat and raw completions")
+                    if router.multi or router.pools:
+                        raise ValueError("LoRA needs a single model without replicas")
+                    pin = self.svc.lora.pin(self.svc.engine, req["lora"])
+                with pin as self.lora_binding, document_sources(self._image_access()):
                     if path == "/v1/responses":
                         self._responses(req)
                     elif path == "/v1/chat/completions":

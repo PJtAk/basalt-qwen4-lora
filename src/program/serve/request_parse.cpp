@@ -3,6 +3,7 @@
 #include "basalt/core/progress.hpp"
 #include "../cli/tokens.hpp"
 #include "logprobs.hpp"
+#include "lora.hpp"
 
 #include <algorithm>
 
@@ -68,6 +69,8 @@ Flow Request::parse() {
     req_score_top = 20;
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
     req_clip = 0;   // clip=1: the cap follows the room left after tokenizing or respelling the prompt
+    uint64_t req_lora = 0;
+    bool bad_lora = false;
     auto req_script_filter = runtime_.o.script_filter;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
                              // embedding file path is the first token without an =
@@ -83,6 +86,10 @@ Flow Request::parse() {
             const float fv = std::strtof(tok.c_str() + eq + 1, nullptr);
             if (key == "logit_bias") { req_bias_text = tok.substr(eq + 1); req_bias_present = true; }
             else if (key == "grammar") req_grammar_text = tok.substr(eq + 1);
+            else if (key == "lora") {
+                if (req_lora || !runtime_lora::generation(std::string_view(tok).substr(eq + 1), req_lora))
+                    bad_lora = true;
+            }
             else if (key == "script_filter") {
                 const std::string val = tok.substr(eq + 1);
                 if (val == "off") req_script_filter = basalt::program::CommonOptions::ScriptFilter::off;
@@ -299,6 +306,19 @@ Flow Request::parse() {
     runtime_.req_imgs.clear();
     if (geni && !runtime_.o.vision) { std::printf("ERR this engine was started without --vision or --vision-external\n"); return Flow::next; }
 
+    // Bind before the first prompt operation. Every run, including a stock run after a failed bind,
+    // explicitly selects its generation. Never ignore an adapter key on an unsupported engine.
+    if (bad_lora || (req_lora && (geni || runtime_.o.lora_root.empty()))) {
+        std::printf("ERR lora: expected a loaded generation on a text request with --lora-root\n");
+        return Flow::next;
+    }
+    if (!runtime_.o.lora_root.empty()) {
+        std::string error;
+        if (!runtime_lora::bind_request(runtime_.slot_session(0), runtime_, req_lora, error)) {
+            std::printf("ERR lora: %s\n", runtime_lora::reason(error).c_str());
+            return Flow::next;
+        }
+    }
     return Flow::proceed;
 }
 

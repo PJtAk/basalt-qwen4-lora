@@ -10,6 +10,10 @@ namespace basalt::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::Experts::execute() {
+    if (routed && (fused_l || ppc)) {
+        err = "prefill: routed LoRA requires a single GPU with NVFP4 or MXFP8 experts";
+        return false;
+    }
     if (fused_l) {
         if (!fused()) return false;
     } else if (fp4_fused_l) {
@@ -37,7 +41,7 @@ bool Prefill::Run::Chunk::Experts::Group::execute() {
     prepare_products();
     if (!peer_experts()) return false;
     if (!start_staging()) return false;
-    return walk();
+    return walk() && routed_ok;
 }
 
 // one expert's products from its blob on the device; `slot` (a ring slot, or -1 for a resident

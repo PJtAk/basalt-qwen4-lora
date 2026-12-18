@@ -204,3 +204,66 @@ Concurrent structured-output requests of 4096 tokens each (DFlash 2, `--max-cont
 The cells a little below int8 (prose, C=64 steady, 500K) differ in acceptance, not speed: the time per window is equal or lower.
 
 `--kv-resident N` streams the cache from pinned RAM. With `nvfp4` the streamed cache takes the fused decode prelude and its slots share batch windows (the resolve runs on parallel blocks, PDL-linked), and its output is bitwise the resident cache's. Streamed `nvfp4` on the same card at 32K: structured output 1,152 tok/s against 1,178 resident, and 16 concurrent requests 4,359 against 4,488. At 128K and 500K it is 7 to 9% below resident (the PCIe page copies) and frees 2.7 GiB at 500K. Streamed `fp16` and `k8v4` still take turns.
+
+## Runtime LoRA (QSA, DeltaNet, shared and routed experts)
+
+For text requests on a single GPU, `basalt serve` can apply separate PEFT LoRA factors without
+modifying the model pack or its quantized weights. Supported modules are the QSA projections
+`self_attn.q_proj`, `self_attn.k_proj`, `self_attn.v_proj` and `self_attn.o_proj`, the DeltaNet output
+`linear_attn.out_proj` and the shared expert's `mlp.shared_expert.down_proj`. The last update is
+applied before the shared expert's scalar gate.
+
+PEFT `target_parameters` can also name `mlp.experts.down_proj`. Every target layer must have 256
+uniform native NVFP4 or MXFP8 experts with the expected layout; formats mixed per expert or
+within one expert are not accepted. The expert pool is required. The CPU and GPU paths use
+the same logical expert IDs and add LoRA before routing weights, not after mixing. Routed LoRA
+does not adapt routing itself. Other routed parameters, indexer, vision, `lm_head`, DoRA, rsLoRA
+and adapter bias are not accepted. An unsupported target rejects the whole adapter.
+
+Use `--max-running 1`; requests can queue but cannot run in parallel on this worker. The loader
+requires `base_model_name_or_path` identifying Qwen4-35B-A3B. Ranks 1–128 and paths for
+`rank_pattern` and `alpha_pattern` are supported if the factors fit the memory budget; patterns
+must be literal module paths, not general regular expressions. Routed `target_parameters`
+requires zero LoRA dropout. F16, BF16 and F32 factors are represented internally as FP32.
+
+The ordinary device factor buffer holds 105 MiB. The host registry holds up to eight generations
+and 512 MiB of FP32 factors. When a routed adapter is first loaded, Basalt allocates one shared
+160 MiB mapped host buffer for routed factors. It is released after the last routed adapter is
+unloaded. Admission also checks system and driver pinning headroom. The expert cache planner
+accounts for this possible allocation, ordinary adapter storage and page-table overhead.
+
+See the pinned [ARA trial-14](qwen4-lora-qa.md#trained-adapter-on-rtx-5060-8-gib) and
+[routed adapters](qwen4-lora-qa.md#routed-expert-checks) for reproducible examples.
+
+Put trusted adapters in named subdirectories under one absolute directory. Each requires `adapter_config.json`
+and `adapter_model.safetensors`. For example, with `/models/adapters/pi` already populated:
+
+```bash
+basalt serve /models/Qwen4-35B-A3B-NVFP4.basalt --host 127.0.0.1 --port 8080 \
+  --max-running 1 --max-context 32768 --spec 0 --lora-root /models/adapters
+curl -fsS http://127.0.0.1:8080/v1/load_lora_adapter \
+  -H 'Content-Type: application/json' -d '{"lora_name":"pi"}'
+curl -fsS http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"MODEL_ID","lora":"pi","messages":[{"role":"user","content":"Write a tiny Go test."}],"max_tokens":80}'
+curl -fsS http://127.0.0.1:8080/v1/unload_lora_adapter \
+  -H 'Content-Type: application/json' -d '{"lora_name":"pi"}'
+```
+
+Use the ID returned by `GET /v1/models` for `MODEL_ID`. Omit `lora` to run the base model; use
+`GET /v1/lora_adapters` to list registered names. Registration and selection do not restart the engine. Load and unload require an idle worker; a busy worker returns HTTP 409.
+Use a trusted local server and configure authentication before exposing it beyond localhost. The fixed
+adapter workspace is reserved before sizing the expert cache.
+
+In LoRA mode, a prompt can reuse in-memory KV and DeltaNet state only from the same
+loaded adapter generation, or from the base model for a base request. Changing an
+adapter's files and reloading its name does not restore its previous state. A cache
+miss, including after eviction, reads the prompt again. Disk conversation caching
+is disabled. Direct decoding (`--spec 0` or `--spec 1`) uses the normal prompt-cache
+default. Set `--prompt-cache 0` for the cold control and use the
+[two-turn probe](qwen4-lora-prefix.md) to check reuse. Speculative reuse requires
+explicit `--drafter mtp` or `--drafter dflash2` and a positive `--prompt-cache N`.
+Auto-picked drafters and active DMTP use cold prompts in LoRA mode.
+Omit `--lora-root` for the original serving path and cache policy.
+
+See the [LoRA verification and benchmark procedure](qwen4-lora-qa.md) before relying on an adapted build.

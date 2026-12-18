@@ -25,6 +25,8 @@ namespace basalt::kernels { class PleTable; }
 namespace basalt::kernels::cpu { class ExpertPool; }
 namespace basalt::vision { class CudaEncoder; }
 
+namespace basalt::models::qwen4exp::lora { class Bank; }
+
 namespace basalt::models::qwen4exp {
 struct Options;
 namespace serve {
@@ -66,6 +68,7 @@ struct Context {
     std::string& err;
     double& main_link_gbps;
     basalt::core::ModelGeometry& g;
+    lora::Bank* lora_bank;
     int64_t& K;
     std::vector<std::pair<int32_t, int32_t>>& profile;
     double& peer_hot_share;

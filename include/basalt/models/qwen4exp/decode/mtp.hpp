@@ -18,6 +18,7 @@
 //   * all 512 routed experts live in VRAM (708 MB) and run through the grouped hit kernels.
 #pragma once
 
+#include "basalt/models/qwen4exp/decode/draft_prefix.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
@@ -99,6 +100,16 @@ public:
     /// A new request: the draft head's extra rows are cleared, and the tokens of the prompt that the
     /// draft subset lacks queue for them.
     void begin_request(const int64_t* prompt, int64_t n);
+    /// Enable step-local attention floors before capturing any graphs.
+    void isolate_requests() { isolated_ = true; }
+    void begin_lora_request() {
+        run_.reset();
+        drop_rows(main_store());
+        drop_rows(0);
+        set_prompt_len(0);
+        tier2_recent_ = 0;
+        begin_request(nullptr, 0);   // a full hit may skip the prefill hook
+    }
     /// The target's candidates at a window's committed rows (`n` ids, -1 skipped): the ones the subset lacks queue for
     /// context rows, while some stay free for the reply's own picks.
     void note_candidates(const int32_t* ids, int n);
@@ -493,6 +504,8 @@ private:
     void* proxy_scratch_ = nullptr;
     unsigned long long* gstamp_ = nullptr;   ///< --profile: the round's first and the draft's last GPU time
     FileRange draft_vocab_;   ///< the draft head's token subset, when the files have one
+    bool isolated_ = false;
+    MtpDraftRun run_;
     int64_t window_ = 0;        // attention over the last window_ cells (0 = every cell)
     int64_t prompt_len_ = 0;
     float* probs_ = nullptr;

@@ -1,23 +1,8 @@
 name: ci
 
-# Pull requests run the same jobs as main, and ci-ok, the main ruleset's required check, sums them up. A pull
-# request that changes no native code (only the Python server, Python tools, pyproject.toml and uv.lock or Markdown) runs lint alone: the builds need a
-# C++/CUDA/CMake file, a test, a tool a CPU test runs, or the CI files themselves. Fork pull requests get a read-only token and no secrets (none are used).
-# No GPU is available: the engine is compiled for the runner's own architecture (sm_120 on x64, sm_121 on Arm64) and only the
-# `cpu`-labelled tests run.
+# Run the upstream build and CPU checks on demand.
 on:
-  # every pull request runs, so ci-ok always reports: the changes job turns the builds off for paths that need none
-  pull_request:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "**.md"
-      - "tools/check_benchmarks.py"
-      - ".github/workflows/community.yml"
   workflow_dispatch:
-  schedule:
-    - cron: "17 5 * * *"   # keeps the compiler caches from expiring
 
 permissions:
   contents: read

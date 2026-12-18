@@ -161,6 +161,7 @@ struct Prefill::Impl {
     int64_t hand_rows = 0;                   // the rows each hand-off buffer holds
     // the chunk's token ids on the device, for one batched embedding gather
     int32_t* tok_dev = nullptr;
+    int32_t* bad_lora_scale = nullptr;    // one status word following the token ids, outside the expert-cache loan
     std::vector<int32_t> tok_host;
     std::unique_ptr<PeerPrefill> pp;         // multi-GPU: the peer GPU's expert share (set_peer)
     bool peer_share = true;                  // set_peer_share

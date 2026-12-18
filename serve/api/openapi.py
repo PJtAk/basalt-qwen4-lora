@@ -79,7 +79,16 @@ def _schemas() -> dict:
                 "format": {"type": "object"}},
                 "required": ["name"]}],
             "additionalProperties": True},
+        "LoRAChoice": {"type": ["string", "null"], "description":
+                       "One loaded adapter name; omit or pass null for base. Text only; requires --lora-root."},
+        "LoRAControl": {"type": "object", "properties": {
+            "lora_name": {"type": "string", "description": "Name of one trusted subdirectory, not a path."}},
+            "required": ["lora_name"], "additionalProperties": False},
+        "LoRAEntry": {"type": "object", "properties": {
+            "lora_name": {"type": "string"}, "generation": {"type": "integer", "minimum": 1}},
+            "required": ["lora_name", "generation"]},
         "CompletionRequest": {"type": "object", "properties": {
+            "lora": _ref("LoRAChoice"),
             "model": {"type": "string"},
             "prompt": {"oneOf": [{"type": "string"},
                                  {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 1}],
@@ -98,6 +107,7 @@ def _schemas() -> dict:
             "grammar": {"type": "string"}, "grammar_schema": {"type": "object"}},
             "required": ["prompt"], "additionalProperties": True},
         "ChatRequest": {"type": "object", "properties": {
+            "lora": _ref("LoRAChoice"),
             "model": {"type": "string", "description": "the loaded model's alias; one model loaded: any name"},
             "messages": {"type": "array", "items": _ref("ChatMessage")},
             "stream": {"type": "boolean", "description": "the reply as server-sent events: one `chat.completion.chunk` per step, a final `usage` chunk under `stream_options`"},
@@ -265,6 +275,12 @@ def _paths() -> dict:
             out.update(extra)
         return out
 
+    def lora_control(op, desc):
+        return post("Control", op, desc, "LoRAControl", {"responses": {
+            "200": {"description": "the confirmed generation",
+                    "content": {"application/json": {"schema": _ref("LoRAEntry")}}},
+            "400": _err(), "401": _err(), "409": _err(), "503": _err()}})
+
     return {
         "/v1/chat/completions": {"post": post(
             "Chat", "createChatCompletion", "one answer, streamed or not", "ChatRequest",
@@ -324,6 +340,13 @@ def _paths() -> dict:
         "/v1/status": {"get": {"tags": ["Server"], "summary": "the loaded models, queue and engine status",
                                "operationId": "v1Status",
                                "responses": {"200": {"description": "the status"}, "401": _err()}}},
+        "/v1/lora_adapters": {"get": {"tags": ["Control"], "summary": "list loaded LoRA adapters",
+            "operationId": "listLoRAAdapters", "responses": {
+                "200": {"description": "registered adapters", "content": {"application/json": {
+                    "schema": {"type": "object", "properties": {
+                        "data": {"type": "array", "items": _ref("LoRAEntry")}}}}}}, "400": _err(), "401": _err()}}},
+        "/v1/load_lora_adapter": {"post": lora_control("loadLoRAAdapter", "register a local PEFT adapter")},
+        "/v1/unload_lora_adapter": {"post": lora_control("unloadLoRAAdapter", "unload an unpinned LoRA adapter")},
         "/v1/load": {"post": post("Control", "loadModel", "load a model ahead of a request", "ControlRequest")},
         "/v1/unload": {"post": post("Control", "unloadModel", "unload a model", "ControlRequest")},
         "/sleep": {"post": post("Control", "sleep", "put the server or a model to sleep", "ControlRequest")},

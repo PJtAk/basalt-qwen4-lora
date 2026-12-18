@@ -40,6 +40,8 @@ bool SessionRuntime::capture(basalt::core::SavedConversation& image, const std::
         ~ClearWarm() { if (pool) pool->clear(false); }
     } clear_warm{warm ? pool : nullptr};
     const size_t warm_before = warm ? pool->bytes() : 0;
+    // A different adapter can already be bound for the next request while this session is parked.
+    image.adapter_generation = live_lora_generation;
     image.live.ids = ids;
     image.live.imgs = imgs;
     state_refused = false;
@@ -205,10 +207,10 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     if (!ram_on && !disk.enabled()) return park_untiered();
     const auto t0 = ram_on ? Clock::now() : Clock::time_point{};
     if (ram_on) {
-        const auto cover = conversations->covers_park(live, live_imgs, checks, cvec_cached);
+        const auto cover = conversations->covers_park(live, live_imgs, checks, cvec_cached, live_lora_generation);
         const size_t dropped = cover
             ? conversations->refresh_park(*cover, live, live_imgs, checks, cvec_cached)
-            : conversations->drop_superseded(live, live_imgs, checks, cvec_cached);
+            : conversations->drop_superseded(live, live_imgs, checks, cvec_cached, 0, false, live_lora_generation);
         if (dropped)
             basalt::log::info("basalt serve", "conversation cache: dropped %zu superseded cop%s of this "
                               "conversation; parked=%zu", dropped, dropped == 1 ? "y" : "ies", conversations->size());
