@@ -3,7 +3,15 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path");
 const { chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens,
-  chatTools, chatToolDeltas, chatCalls, chatRun, chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND } = require("../web/chat.js");
+  chatTools, chatToolDeltas, chatCalls, chatRun, chatAdapterRows, chatRequest, chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND } = require("../web/chat.js");
+
+assert.deepEqual(chatAdapterRows({ object: "list", data: [{ lora_name: "A", generation: 1 }, { nope: true }, null] }), [{ lora_name: "A", generation: 1 }]);
+assert.deepEqual(chatAdapterRows({ object: "list", data: [] }), []);
+const loraReq = chatRequest("basalt", "A", [{ role: "user", content: "hi" }], true, [{ type: "function" }]);
+assert.equal(loraReq.lora, "A", "chat requests name the selected adapter");
+assert.equal(loraReq.tools.length, 1);
+const baseReq = chatRequest("basalt", "", [{ role: "user", content: "hi" }], true);
+assert.ok(!Object.hasOwn(baseReq, "lora"), "base-model requests omit LoRA");
 
 const tight = s => s.replace(/>\s+</g, "><");
 const h = tight(chatRender("hi <img src=x onerror=1> `a<b`\n\n- one\n- two\n\n1. x\n\n```js\nif (a<b) { \"q\" }\n```"));
@@ -232,6 +240,7 @@ assert.ok(!BAD.test(chatSnapshot({ model: undefined, gpus: [{ name: undefined, u
   const vm = require("node:vm");
   const webDir = path.join(__dirname, "../web");
   const chatSrc = fs.readFileSync(path.join(webDir, "chat.js"), "utf8");
+  assert.match(chatSrc, /getJson\(origin \+ "v1\/lora_adapters", undefined, "no-store"\)/, "adapter list requests bypass the browser cache");
   const markedSrc = fs.readFileSync(path.join(webDir, "marked.js"), "utf8");
   const enSrc = fs.readFileSync(path.join(webDir, "i18n-en.js"), "utf8");
   const enCtx = { window: {} };
