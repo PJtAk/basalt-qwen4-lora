@@ -161,6 +161,11 @@ How a request names a video, and the limits: [video](docs/running.md#video).
   [changelog](docs/changelog/index.md), [contributing](CONTRIBUTING.md).
 - **Coding agents:** In a Basalt checkout, ask your agent to read [AGENTS.md](AGENTS.md) and follow [CONTRIBUTING.md](CONTRIBUTING.md) before changing or benchmarking Basalt.
 
+## Upstream and LoRA reference
+
+- **Original Basalt releases and version history:** [jesdga95/basalt](https://github.com/jesdga95/basalt). Base release branches in this repository on the matching upstream release tag and compare updates against the original repository.
+- **Qwen4 PEFT runtime LoRA implementation reference:** [ReGo2552/basalt-qwen4-lora](https://github.com/ReGo2552/basalt-qwen4-lora). This fork is the LoRA code reference; the original Basalt repository remains the source for upstream release versions.
+
 ## Credits
 
 - **Code:** [Strata](https://github.com/Niko1221/Strata) (MIT), where Basalt started; [Infernix](https://github.com/Wallawalla47/Infernix)
