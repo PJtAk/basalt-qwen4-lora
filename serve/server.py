@@ -117,6 +117,23 @@ def open_when_ready(svc, url, now=False, opener=None):
     svc.on_loaded = loaded
 
 
+def with_startup_lora(svc, name: str, previous=None):
+    """Load the configured adapter inside the engine-load FIFO, before the ready callback opens the page."""
+    def loaded():
+        if previous is not None:
+            previous()
+        if any(row["lora_name"] == name for row in svc.lora.rows(svc.engine)):
+            return
+        try:
+            row = svc.lora.load_under_fifo(svc, name, allow_existing=True)
+        except Exception as e:
+            error = EngineStartError(f"--lora-adapter {name}: {e}")
+            svc.boot_error = error
+            raise error from e
+        print(tagged("lora", f"loaded {name} (generation {row['generation']})"), flush=True)
+    return loaded
+
+
 def check_listener(host: str, port: int, flag: str) -> None:
     """Probe the same socket the server uses, including its address family and bind options."""
     if not 0 <= port <= 65535:
@@ -513,6 +530,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   grammar_engine=bool(a.mock_engine or has_grammar), dialect=dialect,
                   video_max_tokens=a.video_max_tokens or dialect.video_max_tokens or VIDEO_MAX_TOKENS,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
+    svc.default_lora = a.lora_adapter or ""
     svc.logs = logs
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
@@ -651,6 +669,21 @@ def main() -> int:
         return print_gpu_plan(settings)
     a = settings[0][0]                                  # the options every model shares read the same in each
     multi = len(settings) > 1
+    if a.lora_adapter:
+        from serve.lora import check_directory, checked_name
+        if a.mock_engine:
+            fail("--lora-adapter needs a real Qwen4 model, not --mock-engine")
+        if multi or gpu_text(a.gpu_mode) == "pool":
+            fail("--lora-adapter needs one model without GPU replicas")
+        try:
+            name = checked_name(a.lora_adapter)
+            engine_words = settings[0][2] + settings[0][3]
+            root = flag_value(engine_words, "--lora-root")
+            if not root:
+                raise ValueError("--lora-adapter needs --lora-root DIR")
+            check_directory(root, name)
+        except ValueError as e:
+            fail(str(e))
     service.DEBUG, engine_process.REQUEST_LINES = a.debug, a.request_lines
     logs = LogBuffer()                                  # this process's and the engine's output
     sys.stdout, sys.stderr = (TeeStream(ColorStream.wrap(sys.stdout), logs, "srv"),
@@ -848,6 +881,8 @@ def main() -> int:
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
                 replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
                 replica.on_loaded = announcer(replica, m)
+                if a.lora_adapter:
+                    replica.on_loaded = with_startup_lora(replica, a.lora_adapter, replica.on_loaded)
             router.add_service(s, i, pool)
         services = list(router.services)
         if not services:
@@ -871,13 +906,13 @@ def main() -> int:
         if a.mock_engine:
             for s in services:
                 s.on_loaded()
-        if not a.mock_engine and not a.lazy and first is not None:
+        if not a.mock_engine and (not a.lazy or a.lora_adapter) and first is not None:
             if multi or first in router.pools:
                 router.preload(first)                   # the first entry; a failed load leaves the others servable
             else:
                 first.start_load()                      # the page and the API are up; requests wait for the load
         if a.open:
-            open_when_ready(router.front, page, now=bool(a.mock_engine or a.lazy))
+            open_when_ready(router.front, page, now=bool(a.mock_engine or (a.lazy and not a.lora_adapter)))
 
     def refuse(index: int, why: str) -> None:
         name = registry.slots[index].name

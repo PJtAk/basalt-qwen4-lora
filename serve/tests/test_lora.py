@@ -134,6 +134,21 @@ class LoRA(unittest.TestCase):
         self.call(RAW, {"prompt": "same", "lora": "A"}, 400)
         self.assertGreater(self.call(LOAD, {"lora_name": "A"})["generation"], b["generation"])
 
+    def test_startup_registration_and_default_name(self):
+        from serve.server import with_startup_lora
+        self.svc.default_lora = "A"
+        self.assertEqual(self.call(LIST), {"object": "list", "data": [], "default_lora": "A"})
+        self.svc.load()
+        called = []
+        on_loaded = with_startup_lora(self.svc, "A", lambda: called.append(True))
+        with self.svc.fifo:
+            on_loaded()
+            on_loaded()
+        loaded = self.svc.lora.rows(self.engine)[0]
+        self.assertEqual(loaded, {"lora_name": "A", "generation": 1})
+        self.assertEqual(self.call(LIST)["data"], [loaded])
+        self.assertEqual(called, [True, True])
+
     def test_refusals_do_not_register_or_fall_back(self):
         for name in ("", "..", "x/y", "x\\y", "/tmp", "a\nb", "x.", "A" * 65, "https://example.com", 12, "invalid"):
             self.call(LOAD, {"lora_name": name}, 400)

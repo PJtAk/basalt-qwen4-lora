@@ -3,10 +3,15 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path");
 const { chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens,
-  chatTools, chatToolDeltas, chatCalls, chatRun, chatAdapterRows, chatRequest, chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND } = require("../web/chat.js");
+  chatTools, chatToolDeltas, chatCalls, chatRun, chatAdapterRows, chatAdapterDefault, chatAdapterChoice, chatRequest, chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND } = require("../web/chat.js");
 
 assert.deepEqual(chatAdapterRows({ object: "list", data: [{ lora_name: "A", generation: 1 }, { nope: true }, null] }), [{ lora_name: "A", generation: 1 }]);
 assert.deepEqual(chatAdapterRows({ object: "list", data: [] }), []);
+assert.equal(chatAdapterDefault({ object: "list", data: [], default_lora: "A" }), "A");
+assert.equal(chatAdapterDefault({ object: "list", data: [] }), "");
+assert.equal(chatAdapterChoice("", false, "A", [{ lora_name: "A" }]), "A", "startup default is selected automatically");
+assert.equal(chatAdapterChoice("", true, "A", [{ lora_name: "A" }]), "", "an explicit base-model choice is kept");
+assert.equal(chatAdapterChoice("A", true, "A", []), "A", "a configured default survives while startup registration completes");
 const loraReq = chatRequest("basalt", "A", [{ role: "user", content: "hi" }], true, [{ type: "function" }]);
 assert.equal(loraReq.lora, "A", "chat requests name the selected adapter");
 assert.equal(loraReq.tools.length, 1);

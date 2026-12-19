@@ -98,6 +98,30 @@ class Registry:
                 if not self.users[binding]:
                     del self.users[binding]
 
+    def load_under_fifo(self, svc, name: str, *, allow_existing: bool = False) -> dict:
+        """Register an adapter while the caller owns svc.fifo (used by startup after the engine loads)."""
+        name = checked_name(name)
+        engine = svc.engine
+        root = getattr(engine, "lora_root", None)
+        if not root:
+            raise ValueError("runtime LoRA is disabled; start with --lora-root DIR")
+        check_directory(root, name)
+        with self.lock:
+            self._expire(engine)
+            if not _supported(engine):
+                raise ValueError("this engine does not support runtime LoRA in solo mode")
+            binding = self.entries.get(name)
+            if binding is not None:
+                if allow_existing:
+                    return binding.row()
+                raise ValueError("LoRA adapter already loaded; unload it before replacing it")
+            self.serial += 1
+            binding = Binding(name, self.serial, engine.gen)
+            engine.lora_command(binding.generation, name)
+            self.entries[name] = binding
+            svc.last_request_at = time.time()
+            return binding.row()
+
     def change(self, svc, req: dict, load: bool) -> dict:
         if set(req) != {"lora_name"}:
             raise ValueError('send only {"lora_name":"NAME"}; paths are not accepted')
@@ -112,25 +136,19 @@ class Registry:
             raise ModelBusy("an engine request is in flight")
         try:
             svc.ensure_loaded()
+            if load:
+                return self.load_under_fifo(svc, name)
             with self.lock:
                 self._expire(engine)
                 if not _supported(engine):
                     raise ValueError("this engine does not support runtime LoRA in solo mode")
                 binding = self.entries.get(name)
-                if load:
-                    if binding is not None:
-                        raise ValueError("LoRA adapter already loaded; unload it before replacing it")
-                    self.serial += 1
-                    binding = Binding(name, self.serial, engine.gen)
-                    engine.lora_command(binding.generation, name)
-                    self.entries[name] = binding
-                else:
-                    if binding is None:
-                        raise ValueError("LoRA adapter not loaded")
-                    if self.users[binding]:
-                        raise ModelBusy("a queued or running request holds this LoRA adapter")
-                    engine.lora_command(binding.generation)
-                    del self.entries[name]
+                if binding is None:
+                    raise ValueError("LoRA adapter not loaded")
+                if self.users[binding]:
+                    raise ModelBusy("a queued or running request holds this LoRA adapter")
+                engine.lora_command(binding.generation)
+                del self.entries[name]
                 svc.last_request_at = time.time()
                 return binding.row()
         finally:
