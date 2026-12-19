@@ -91,6 +91,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::short_read: o.short_read = value.number; break;
     case Flag::drafter: o.drafter = text; break;
     case Flag::dmtp_weights: o.dmtp_weights = text; break;
+    case Flag::draft_vocab: o.draft_vocab = text; break;
     case Flag::mtp_max_t: o.mtp_max_t = (int) value.number; break;
     case Flag::control_vector: o.cvec_files.push_back({text, 1.0f}); break;
     case Flag::control_vector_scaled: {
@@ -131,6 +132,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     }
     case Flag::adapt_swaps: o.adapt_swaps = (int) value.number; o.adapt_swaps_given = true; break;
     case Flag::peer_exclusive: o.peer_exclusive = true; o.peer_exclusive_given = true; break;
+    case Flag::no_prompt_split: o.no_prompt_split = true; break;
     case Flag::peer_adapt_swaps: o.peer_adapt_swaps = (int) value.number; break;
     case Flag::expert_profile_save: o.expert_profile_save = text; break;
     case Flag::expert_profile_save_every: o.expert_profile_save_min = value.real; break;

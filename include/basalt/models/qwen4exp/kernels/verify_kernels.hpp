@@ -94,8 +94,8 @@ struct GdnLazyPf {
 };
 void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, const uint32_t* stop,
                      uint32_t stop_value, void* stream, int blocks, const GdnLazyPf* pf = nullptr);
-/// The lazy counter of a new CommitCtl: nothing owed until the first begin kernel.
-bool gdn_commit_lazy_none(CommitCtl* ctl);
+/// Mark the lazy counter exhausted on the given stream and wait for the write to complete.
+bool gdn_commit_lazy_none(CommitCtl* ctl, void* stream);
 /// gdn_conv_l2_multi over a segmented window: every row's conv from its own segment's history (hist_off floats past
 /// `gdn`: the layer's conv history), all n_rows rows in one launch; bitwise the per-segment calls.
 void gdn_conv_l2_seg(const SegRow* rows, size_t hist_off, const float* qkv, const float* conv_w, float* h, int channels,
