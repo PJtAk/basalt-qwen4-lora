@@ -9,6 +9,7 @@ from serve.engine.errors import ClientGone
 from serve.api.grammar import GBNF_MAX_GROUP_DEPTH, REQUEST_KEY as GRAMMAR_KEY, gbnf_group_depth
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
+from serve.lora import REQUEST_KEY as LORA_KEY
 from serve.frontend import anthropic_to_messages, forced_call, media_of, openai_to_messages
 from serve.api.openai import checked_n, finish_reason
 from serve.api.structured import anthropic_format, check_format
@@ -122,6 +123,8 @@ class RawRoutes:
         stop = req.get("stop")
         stop_strings(req)                                 # a bad stop is a 400 before streaming, as in _openai
         sampling = self._sampling_from_raw(req, kobold=False)
+        if self.lora_binding is not None:
+            sampling[LORA_KEY] = self.lora_binding
         spec = self._request_grammar(req)
         if spec is not None:
             sampling[GRAMMAR_KEY] = dict(spec, think=False)      # held from the first generated token

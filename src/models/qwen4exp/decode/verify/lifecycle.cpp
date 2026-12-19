@@ -519,7 +519,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
                 basalt::kernels::mid_chain_ready((int) g.n_embd, wqkv->native_type, wg->native_type, wout->native_type);
         }
     }
-    if (!basalt::kernels::gdn_commit_lazy_none(commit_ctl_) ||
+    if (!basalt::kernels::gdn_commit_lazy_none(commit_ctl_, cm_) ||
         cudaStreamCreateWithFlags(&lz_s_, cudaStreamNonBlocking) != cudaSuccess ||
         cudaEventCreateWithFlags(&lz_fork_, cudaEventDisableTiming) != cudaSuccess ||
         cudaEventCreateWithFlags(&lz_join_, cudaEventDisableTiming) != cudaSuccess) {

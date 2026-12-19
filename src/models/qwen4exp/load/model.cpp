@@ -3,6 +3,8 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "models/qwen4exp/meta.hpp"
 #include "context.hpp"
+#include "../lora/bank.hpp"
+#include <optional>
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -48,6 +50,19 @@ int model(Context& context) {
             return 2;
         }
         basalt::kernels::rope_scaling_set(rope_cfg);
+    }
+    std::optional<lora::Bank> lora_bank;
+    if (o.serve && !o.lora_root.empty()) {
+        if (shape_of(g) != kA3bShape || g.n_layers != 40 || g.n_expert != 256 ||
+            o.gpus.mode != basalt::program::GpuMode::One || o.batch > 1) {
+            return fatal_start_error("runtime LoRA requires Qwen4-35B-A3B on one GPU with --max-running 1");
+        }
+        lora_bank.emplace();
+        if (!lora_bank->init(g, err, !o.no_pool, o.lora_vram_mib)) return fatal_start_error("runtime LoRA: " + err);
+        // Keep the resident expert copy from consuming the registry and its bounded load/switch peak.
+        o.resident_headroom = std::max(o.resident_headroom, core::plan_reserve(platform::ram_reserve())) +
+                              lora::Bank::host_headroom();
+        context.lora_bank = &*lora_bank;
     }
     basalt::core::LoadPlan reads;
     std::vector<std::function<bool(std::string&)>> after;

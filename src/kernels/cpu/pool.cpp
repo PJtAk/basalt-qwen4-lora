@@ -678,9 +678,7 @@ void ExpertPool::native_down_range(int e, int r0, int r1) {
         const ActQ* a2[MAXT];
         for (int t = 0; t < j.nt; ++t) a2[t] = &sb.a2[t];
         q2_rows_any(j.blob + jf.down_off, jf.d_row, (int) (jf.n_ff / 64), a2, j.nt, j.out, r0, r1);
-        return;
-    }
-    if (exl3_supported(jf.d_type) || stq_pair_supported(jf.d_type)) {
+    } else if (exl3_supported(jf.d_type) || stq_pair_supported(jf.d_type)) {
         const Exl3Isa isa = exl3_isa();
         const Exl3PoolBuf& eb = *exl3_buf_[(size_t) e];
         const Exl3Act* da[MAXT];
@@ -688,17 +686,21 @@ void ExpertPool::native_down_range(int e, int r0, int r1) {
         if (stq_pair_supported(jf.d_type))
             stq_down_rows_prepped(isa, jf, j.blob, da, j.nt, j.out, r0, r1);
         else exl3_down_rows_prepped(isa, jf, j.blob, da, j.nt, j.out, r0, r1);
-        return;
+    } else {
+        const void* hq[MAXT];
+        for (int t = 0; t < j.nt; ++t) hq[t] = sb.hq[t];
+        native_down_rows(jf, j.blob, hq, j.nt, j.out, r0, r1);
     }
-    const void* hq[MAXT];
-    for (int t = 0; t < j.nt; ++t) hq[t] = sb.hq[t];
-    native_down_rows(jf, j.blob, hq, j.nt, j.out, r0, r1);
+    if (j.down.rank)
+        for (int t = 0; t < j.nt; ++t) j.down.expand(sb.exl3_u[t], j.out[t], r0, r1);
 }
 
 void ExpertPool::native_quantize(int e) {
     SplitBufMulti& sb = split_multi_[(size_t) e];
-    const NativeFmt& jf = mjobs_[e].fmt ? *mjobs_[e].fmt : *nfmt_;
-    if (exl3_supported(jf.gu_type) || stq_pair_supported(jf.gu_type)) {
+    const ExpertJobMulti& j = mjobs_[e];
+    const NativeFmt& jf = j.fmt ? *j.fmt : *nfmt_;
+    const bool paired = exl3_supported(jf.gu_type) || stq_pair_supported(jf.gu_type);
+    if (paired) {
         const Exl3Isa isa = exl3_isa();
         float* gp[MAXT];
         float* up[MAXT];
@@ -706,19 +708,24 @@ void ExpertPool::native_quantize(int e) {
         if (stq_pair_supported(jf.gu_type))
             stq_gu_finish_swiglu(isa, jf, mjobs_[e].blob, mjobs_[e].nt, gp, up, gp);
         else exl3_gu_finish_swiglu(isa, jf, mjobs_[e].blob, mjobs_[e].nt, gp, up, gp);
-        if (exl3_supported(jf.d_type) || stq_pair_supported(jf.d_type)) {
-            const int ne = (int) jf.n_embd, nf = (int) jf.n_ff;
-            const uint8_t* suh_d = mjobs_[e].blob + jf.bytes - jf.tail + 4 * (ne + nf);
-            Exl3PoolBuf& eb = *exl3_buf_[(size_t) e];
-            const bool d_stq = stq_pair_supported(jf.d_type);
-            for (int t = 0; t < mjobs_[e].nt; ++t) {
-                if (d_stq) stq_prep(isa, sb.ff[t], suh_d, nf, eb.d_act[t]);
-                else exl3_prep(isa, sb.ff[t], suh_d, nf, eb.d_act[t]);
-            }
-            return;
-        }
     }
-    for (int t = 0; t < mjobs_[e].nt; ++t)
+    // The last gate/up worker owns the completed SwiGLU rows. Reuse the now-dead up scratch;
+    // the same release/acquire as the base quantization publishes A*x to every down worker.
+    if (j.down.rank)
+        for (int t = 0; t < j.nt; ++t) j.down.shrink(sb.ff[t], (int) jf.n_ff, sb.exl3_u[t]);
+    if (paired && (exl3_supported(jf.d_type) || stq_pair_supported(jf.d_type))) {
+        const Exl3Isa isa = exl3_isa();
+        const int ne = (int) jf.n_embd, nf = (int) jf.n_ff;
+        const uint8_t* suh_d = j.blob + jf.bytes - jf.tail + 4 * (ne + nf);
+        Exl3PoolBuf& eb = *exl3_buf_[(size_t) e];
+        const bool d_stq = stq_pair_supported(jf.d_type);
+        for (int t = 0; t < j.nt; ++t) {
+            if (d_stq) stq_prep(isa, sb.ff[t], suh_d, nf, eb.d_act[t]);
+            else exl3_prep(isa, sb.ff[t], suh_d, nf, eb.d_act[t]);
+        }
+        return;
+    }
+    for (int t = 0; t < j.nt; ++t)
         if (q2_native_kernels(jf.d_type) && jf.n_ff <= kActMaxWidth) act_quant_any(sb.ff[t], (int) jf.n_ff, sb.a2[t]);
         else native_quant_h(jf, sb.ff[t], sb.hq[t]);
 }

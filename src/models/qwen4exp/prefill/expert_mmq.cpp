@@ -144,6 +144,16 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
     dn.ld_dst = N;
     if (in_place) dn.w_ptrs = ptrs + 2 * mmq::kGatherGroupMax;
     m.mmq_ctx->run(dn, m.cs);
+    if (experts.routed) {
+        static_assert(MMQ_GROUP <= routed_lora::RoutedPrompt::limit);
+        routed_lora::RoutedPrompt p;
+        p.n = ngx; p.rows = (int) nr; p.bounds = m.bounds_dev + j0; p.bad_scale = m.bad_lora_scale;
+        for (int i = 0; i < ngx; ++i) {
+            p.expert[i] = order[j0 + i];
+            if (scaled) p.down_scale[i] = grp_scales(m.grp_d) + 4 * i + 2;
+        }
+        if (!add_routed_prompt(experts.routed, p, m.H, m.Dm, routed_lora::PromptRows::F32, m.cs, err)) return false;
+    }
     if (in_place && gg_nslots > 0) {   // the blobs are read: give the ring slots back
         const int rel = gg_slots[gg_nslots - 1];
         cudaEventRecord(m.used[rel], m.cs);

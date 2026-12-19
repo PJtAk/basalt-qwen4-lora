@@ -301,7 +301,26 @@ const chatSearchText = r => (r && r.results && r.results.length) ? r.results.map
 const chatToolArgs = c => { try { const a = JSON.parse(c.function.arguments || "{}"); return a && typeof a === "object" ? a : {}; } catch (_) { return null; } };
 const chatClip = (s, n) => { s = String(s ?? ""); return s.length > n ? `${s.slice(0, n)}...` : s; };
 const chatTokens = text => Math.ceil(String(text || "").length / 4);
-if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens, chatTools, chatToolDeltas, chatCalls, chatRun,
+function chatAdapterRows(payload) {
+  return payload && Array.isArray(payload.data) ? payload.data.filter(x => x && typeof x.lora_name === "string" && x.lora_name) : [];
+}
+function chatAdapterDefault(payload) {
+  return payload && typeof payload.default_lora === "string" ? payload.default_lora : "";
+}
+function chatAdapterChoice(current, picked, preferred, rows) {
+  let choice = current, explicit = picked;
+  if (choice && !rows.some(x => x.lora_name === choice) && choice !== preferred) { choice = ""; explicit = false; }
+  return preferred && !explicit ? preferred : choice;
+}
+function chatRequest(model, lora, messages, think, tools) {
+  const body = { model, stream: true, stream_options: { include_usage: true }, messages,
+    chat_template_kwargs: { enable_thinking: !!think } };
+  if (lora) body.lora = lora;
+  if (tools) body.tools = tools;
+  if (!think) body.reasoning_effort = "none";
+  return body;
+}
+if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens, chatTools, chatToolDeltas, chatCalls, chatRun, chatAdapterRows, chatAdapterDefault, chatAdapterChoice, chatRequest,
   chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND };
 
 const BTChat = typeof document === "undefined" ? null : (function () {
@@ -309,14 +328,19 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const KEY = "basalt.chat";
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
   const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) { /* private mode */ } };
-  let S = { msgs: [], think: true, ctx: false, open: false, draft: "" };
-  try { Object.assign(S, JSON.parse(get(KEY) || "{}")); } catch (_) { /* a damaged copy starts fresh */ }
+  let S = { msgs: [], think: true, ctx: false, open: false, draft: "", lora: "", loraPicked: false };
+  try {
+    const saved = JSON.parse(get(KEY) || "{}"); Object.assign(S, saved);
+    if (typeof saved.loraPicked !== "boolean") S.loraPicked = !!saved.lora;
+  } catch (_) { /* a damaged copy starts fresh */ }
   if (!Array.isArray(S.msgs)) S.msgs = [];
+  if (typeof S.lora !== "string") S.lora = "";
   S.ctx = S.ctx === true;
   S.open = false;                                 // a load or refresh never opens the drawer
   const save = () => put(KEY, JSON.stringify(S));
   let root, log, ta, ctl = null, streaming = false, streamingSalty = false;
-  let sending = "";       // the model a reply under way goes to: every round of it names this one, whatever loads meanwhile
+  let sending = "", sendingLora = ""; // a reply keeps its model and adapter through every tool round
+  let adapters = [], adaptersReady = false;
   let picking = false;    // the header's model menu is open
   // with several loaded, the models the chat can talk to: every loaded one, asleep included (a request wakes it), none parked in RAM
   const choices = () => { const M = BTBar.snapshot(); return M ? (M.models || []).filter(m => m.status.value === "loaded" && m.parked_mib == null) : []; };
@@ -474,7 +498,10 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       h = wk + h;
     }
     if (!live && tail) st = statLine(tail.stats);
-    return `<div class="cm a">${h ? `<div class="bb">${h}</div>` : ""}${st ? `<div class="st">${chatEsc(st)}</div>` : ""}</div>`;
+    const adapter = !live && tail && Object.hasOwn(tail, "loraName") ? (tail.loraName
+      ? (tail.loraGeneration ? t("chat.loraApplied", { name: tail.loraName, generation: tail.loraGeneration }) : t("chat.loraUnconfirmed", { name: tail.loraName }))
+      : t("chat.loraBase")) : "";
+    return `<div class="cm a">${h ? `<div class="bb">${h}</div>` : ""}${adapter ? `<div class="st">${chatEsc(adapter)}</div>` : ""}${st ? `<div class="st">${chatEsc(st)}</div>` : ""}</div>`;
   }
   function msgHtml(g, loc) {
     const first = S.msgs[g[0]];
@@ -532,11 +559,23 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     }, () => {});
   }
   const on = () => S.ctx && !docsErr;
-  async function getJson(url, signal) {
-    const r = await fetch(url, { headers: auth(), signal });
+  async function getJson(url, signal, cache) {
+    const r = await fetch(url, { headers: auth(), signal, ...(cache ? { cache } : {}) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw Object.assign(new Error((j.error || {}).message || `HTTP ${r.status}`), { http: true });
     return j;
+  }
+  async function loadAdapters() {
+    try {
+      const origin = typeof window !== "undefined" && window.BT_API_ORIGIN || "";
+      // Registration is runtime state; bypass caches so a previously empty list cannot hide a later load.
+      const payload = await getJson(origin + "v1/lora_adapters", undefined, "no-store");
+      const rows = chatAdapterRows(payload), preferred = chatAdapterDefault(payload);
+      adapters = rows; adaptersReady = true;
+      const choice = chatAdapterChoice(S.lora, S.loraPicked, preferred, rows);
+      if (choice !== S.lora) { S.lora = choice; if (!choice) S.loraPicked = false; save(); }
+    } catch (_) { adapters = []; adaptersReady = false; }
+    if (root) header();
   }
   // run one tool call: live_state here, the docs tools against the server; a failure is the result the model reads
   async function runTool(c, signal) {
@@ -609,6 +648,18 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       + (picking ? `<div class="pp sm" role="menu" aria-label="${label}">${opts.map(m => `<button type="button" class="mi" role="menuitemradio" aria-checked="${m.id === model}" data-pm="${chatEsc(m.id)}"${m.asleep ? ` aria-label="${chatEsc(`${m.id}, ${t("ui.asleep")}`)}"` : ""}>`
         + `<span class="tx"><span>${chatEsc(m.id)}</span></span>${m.asleep ? ZZZ : ""}${m.id === model ? CHECK : ""}</button>`).join("")}</div>` : "");
     if (pk._h !== h) { pk.innerHTML = h; pk._h = h; }     // a frame that changes nothing keeps the menu's focus
+    const select = root.querySelector("[data-lora]");
+    if (select) {
+      const label = root.querySelector(".lora-pick > span");
+      if (label) label.textContent = t("chat.lora");
+      select.setAttribute("aria-label", t("chat.lora"));
+      const options = [["", t("chat.loraBase")], ...adapters.map(x => [x.lora_name, x.lora_name])];
+      if (S.lora && !options.some(([value]) => value === S.lora)) options.push([S.lora, S.lora]);
+      select.innerHTML = options.map(([value, label]) => `<option value="${chatEsc(value)}">${chatEsc(label)}</option>`).join("");
+      select.value = streaming ? sendingLora : S.lora;
+      select.disabled = streaming;
+      select.title = (streaming ? sendingLora : S.lora) || t("chat.loraBase");
+    }
   }
   // a state frame: a picked model that is no longer loaded gives way to the default, and the header follows
   function sync() {
@@ -623,15 +674,14 @@ const BTChat = typeof document === "undefined" ? null : (function () {
 
   // one streamed response into `m`: text, reasoning and tool_calls by index; resolves to how it ended
   async function streamOnce(m, messages, signal, tools) {
-    const body = { model: sending, stream: true, stream_options: { include_usage: true }, messages,
-      chat_template_kwargs: { enable_thinking: !!S.think } };
-    if (tools) body.tools = tools;
-    if (!S.think) body.reasoning_effort = "none";
+    const body = chatRequest(sending, sendingLora, messages, S.think, tools);
     const t0 = performance.now(), acc = [];
     let first = 0, chunks = 0, usage = null, timings = null, end = 0, finish = null;
     try {
       const r = await fetch((typeof window !== "undefined" && window.BT_API_ORIGIN || "") + "v1/chat/completions", { method: "POST", signal,
         headers: { "Content-Type": "application/json", ...auth() }, body: JSON.stringify(body) });
+      m.loraName = sendingLora;
+      m.loraGeneration = r.headers && r.headers.get("X-LoRA-Generation");
       if (!r.ok || !r.body) {
         const msg = await r.json().then(j => (j.error || {}).message, () => null);
         throw new Error(msg || `HTTP ${r.status}`);
@@ -676,7 +726,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     const model = target(), text = ta.value.trim();
     if (!text) return;
     if (!model) return;
-    sending = model;
+    sending = model; sendingLora = S.lora || "";
     S.msgs.push({ role: "user", content: text });
     ta.value = ""; S.draft = ""; resize();
     streaming = true; ctl = new AbortController();
@@ -695,17 +745,17 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   function setOpen(v) {
     S.open = !!v; picking = false; root.classList.toggle("open", S.open); root.inert = !S.open; save();
     if (typeof BTBar !== "undefined") BTBar.refresh();
-    if (S.open) { probeDocs(); chrome(); draw(); setTimeout(() => ta.focus(), 0); }
+    if (S.open) { probeDocs(); loadAdapters(); chrome(); draw(); setTimeout(() => ta.focus(), 0); }
   }
   function newChat() { ctl?.abort(); S.msgs = []; S.draft = ""; ta.value = ""; resize(); save(); chrome(); draw(); ta.focus(); }
 
   function build() {
     root = document.createElement("aside");
     root.id = "chat"; root.inert = true; root.setAttribute("data-i18n-aria-label", "chat.title");
-    root.innerHTML = `<div class="chd"><span class="mw"><span class="mdl"></span><span class="pk" hidden></span><span class="cx" hidden></span></span><span class="grow"></span>`
-      + `<button type="button" class="x nw" data-new data-i18n-aria-label="chat.newChat" data-i18n-title="chat.newChat"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>`
-      + `<button type="button" class="x" data-close data-i18n-aria-label="chat.close" data-i18n-title="chat.close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>`
-      + `</div><div class="clog" role="log" aria-live="off"></div>`
+    root.innerHTML = `<div class="chd"><span class="mw"><span class="mdl"></span><span class="pk" hidden></span><span class="cx" hidden></span></span>`
+      + `<span class="chd-actions"><button type="button" class="x nw" data-new data-i18n-aria-label="chat.newChat" data-i18n-title="chat.newChat"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>`
+      + `<button type="button" class="x" data-close data-i18n-aria-label="chat.close" data-i18n-title="chat.close"><svg class="ic" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button></span>`
+      + `<label class="lora-pick"><span>${chatEsc(t("chat.lora"))}</span><select data-lora aria-label="${chatEsc(t("chat.lora"))}"></select></label></div><div class="clog" role="log" aria-live="off"></div>`
       + `<div class="buddy gone"><div class="bub"></div><button type="button" class="nin" data-buddy aria-label="Salty"><img src="web/salty.png" alt="" width="72" height="72"></button></div>`
       + `<div class="cin"><div class="cbox"><textarea rows="1" data-i18n-aria-label="chat.message" data-i18n-placeholder="chat.placeholder"></textarea></div><button type="button" class="btn sm" data-send></button></div><div class="copt"><button type="button" class="tg" data-think aria-pressed="true"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5a3 3 0 1 0-6 .1 4 4 0 0 0-2.5 5.8 4 4 0 0 0 .5 6.6A4 4 0 1 0 12 18Z"/><path d="M12 5a3 3 0 1 1 6 .1 4 4 0 0 1 2.5 5.8 4 4 0 0 1-.5 6.6A4 4 0 1 1 12 18Z"/><path d="M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4"/></svg><span data-i18n="chat.thinking"></span></button><button type="button" class="tg" data-ctx aria-pressed="false"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19.48 9.21L22.11 10.72L22.11 13.76L19.48 15.27L16.85 13.76L16.85 10.72Z M15.74 15.69L18.37 17.20L18.37 20.24L15.74 21.75L13.12 20.24L13.12 17.20Z M8.26 15.69L10.88 17.20L10.88 20.24L8.26 21.75L5.63 20.24L5.63 17.20Z M4.52 9.21L7.15 10.72L7.15 13.76L4.52 15.27L1.89 13.76L1.89 10.72Z M8.26 2.73L10.88 4.24L10.88 7.28L8.26 8.79L5.63 7.28L5.63 4.24Z M15.74 2.73L18.37 4.24L18.37 7.28L15.74 8.79L13.12 7.28L13.12 4.24Z" stroke-linejoin="round"/><path d="M12.00 9.21L14.62 10.72L14.62 13.76L12.00 15.27L9.38 13.76L9.38 10.72Z" fill="currentColor" stroke-linejoin="round"/></svg><span>Salty</span></button><span class="grow"></span><span class="cu" data-i18n-title="chat.ctxUse"></span></div>`;
     document.body.append(root);
@@ -735,6 +785,9 @@ const BTChat = typeof document === "undefined" ? null : (function () {
         BTBar.copy(txt).then(ok => { if (!ok) return; b.classList.add("ok"); setTimeout(() => b.classList.remove("ok"), 1200); });
       }
     });
+    root.addEventListener("change", e => {
+      if (e.target && e.target.matches("[data-lora]") && !streaming) { S.lora = e.target.value || ""; S.loraPicked = true; save(); header(); }
+    });
     document.addEventListener("keydown", e => {
       if (picking && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
         const items = [...root.querySelectorAll(".pk .mi")], i = items.indexOf(document.activeElement);
@@ -750,6 +803,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     document.addEventListener("click", e => { if (picking && !e.composedPath().includes(root.querySelector(".pk"))) { picking = false; header(); } });
     resize();
     probeDocs();
+    loadAdapters();
   }
   // a language switch: the drawer's words (data-i18n) were re-applied by BTI18N; the controls and the turns redraw from the state
   // held here, so the draft, the messages, the scroll and a reply still streaming stay as they are

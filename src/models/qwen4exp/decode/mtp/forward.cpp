@@ -205,7 +205,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             if (st_.kv_rot) fwht256_inplace_cuda(qcur_, (int64_t) T * NH, cs);   // one launch for every row
         }
         const QsaAttnPools pools = qsa_attn_pools(st_);
-        if (window_ > 0) window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
+        if (window_ > 0 || isolated_)
+            window_ids(const_cast<int32_t*>(step), T, (int) (window_ > 0 ? window_ : cap_), ident_, cap_, cs);
         if (kv_par || kv_open_) join(cs);
         kv_open_ = false;
         pscope(true);   // the attention follows the join

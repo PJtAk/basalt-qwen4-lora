@@ -1,5 +1,5 @@
 // CPU-only ownership and matching policy for --serve's parked conversations.
-// Token equality, image identity, and steering mode are all required for reuse.
+// Token equality, image identity, steering mode and the adapter generation are all required for reuse.
 #pragma once
 
 #include "basalt/core/conversation_buffer.hpp"
@@ -410,6 +410,9 @@ struct SavedConversation {
     uint64_t hits = 0, parked_at = 0, last_hit = 0;
     // with a layer split, the later stages' own images, one per stage, in stage order
     std::vector<SavedConversation> stage_images;
+    // Process-local owner of the whole image (live KV, running state and its checkpoint chain).
+    // Only the base model uses zero. Adapter namespaces are never persisted to the disk tier.
+    uint64_t adapter_generation = 0;
 
     size_t bytes() const {
         size_t n = live.bytes() + checkpoints.capacity() * sizeof(ConversationCheckpoint) +
@@ -611,13 +614,14 @@ public:
     }
 
     template<class Token>
-    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec) const {
+    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec,
+               uint64_t generation = 0) const {
         Match best;
         // Ties prefer the most recently parked branch. The caller prefers its
         // already-active state when that offers the same prefix length.
         for (size_t i = entries_.size(); i-- > 0;) {
             const auto& e = entries_[i];
-            if (e.cvec != cvec) continue;
+            if (e.adapter_generation != generation || e.cvec != cvec) continue;
             auto consider = [&](const ConversationCheckpoint& c, bool live) {
                 const int64_t n = conversation_prefix(c, prompt, images);
                 if (n > best.tokens) best = {i, n, live};
@@ -631,11 +635,12 @@ public:
     /// Index of a budgeted park that can restore the outgoing conversation and its checkpoints.
     /// A longer image needs a checkpoint at the exact live boundary; matching a slice of its tokens is not enough.
     std::optional<size_t> covers_park(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
-                                     const std::vector<ConversationCheckpoint>& checkpoints, bool cvec) const {
+                                     const std::vector<ConversationCheckpoint>& checkpoints, bool cvec,
+                                     uint64_t generation = 0) const {
         if (ids.empty()) return std::nullopt;
         for (size_t i = entries_.size(); i-- > 0;) {
             const auto& e = entries_[i];
-            if (e.from_slot || e.cvec != cvec || e.live.ids.size() < ids.size()) continue;
+            if (e.from_slot || e.adapter_generation != generation || e.cvec != cvec || e.live.ids.size() < ids.size()) continue;
             const auto live_key = [&](const ConversationCheckpoint& c) { return c.ids == ids && c.imgs == images; };
             if (!live_key(e.live) && !std::any_of(e.checkpoints.begin(), e.checkpoints.end(), live_key)) continue;
             if (std::all_of(checkpoints.begin(), checkpoints.end(), [&](const ConversationCheckpoint& wanted) {
@@ -654,16 +659,23 @@ public:
         std::rotate(at, at + 1, entries_.end());
         auto& newest = entries_.back();
         newest.parked_at = newest.last_hit = conversation_monotonic_ns();
-        return drop_superseded(ids, images, checkpoints, cvec, /*recycle_limit=*/0, /*keep_newest=*/true);
+        return drop_superseded(ids, images, checkpoints, cvec, /*recycle_limit=*/0, /*keep_newest=*/true, newest.adapter_generation);
     }
 
     /// Each parked conversation with no pictures and the control-vector state `cvec`: its live tokens, the model's own
     /// pieces.  A prompt that spells a reply in other pieces is respelled against these before `best` matches it by
     /// ids (Request::respell_prompt); the references hold until the cache next changes.
     template <class F>
-    void each_live_ids(bool cvec, F&& f) const {
+    void each_live_ids(bool cvec, uint64_t generation, F&& f) const {
         for (const auto& e : entries_)
-            if (e.cvec == cvec && e.live.imgs.empty() && !e.live.ids.empty()) f(e.live.ids);
+            if (e.adapter_generation == generation && e.cvec == cvec &&
+                e.live.imgs.empty() && !e.live.ids.empty())
+                f(e.live.ids);
+    }
+
+    template <class F>
+    void each_live_ids(bool cvec, F&& f) const {
+        each_live_ids(cvec, uint64_t{0}, f);
     }
 
     /// `m` reaches its entry through a checkpoint the entry holds a deeper one than: the prompt shares the
@@ -682,6 +694,15 @@ public:
         entries_.erase(entries_.begin() + (std::ptrdiff_t) index);
         forget(out);
         return out;
+    }
+
+    // A generation was unloaded between requests. Unlike budget eviction this cannot spill to disk.
+    size_t erase_generation(uint64_t generation) {
+        return std::erase_if(entries_, [&](const SavedConversation& image) {
+            if (image.adapter_generation != generation) return false;
+            forget(image);
+            return true;
+        });
     }
 
     // Release the old one-slot park before allocating its replacement.
@@ -745,6 +766,8 @@ public:
     /// conversation leaves first across both kinds (budgeted before slots'), to the tier below when spilling.
     /// What the park's page-lock got, nothing when the image went straight to the tier below.
     LockFigures put_slot(SavedConversation&& image, size_t keep, size_t recycle_limit = 0) {
+        drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec,
+                        recycle_limit, false, image.adapter_generation);
         const size_t limit = keep == 0 ? 0 : (enabled() ? std::max(keep, slots_) : keep);
         const size_t n = image.bytes();
         image.from_slot = true;
@@ -753,7 +776,6 @@ public:
             if (spill_) spilled_.push_back(std::move(image));
             return {};
         }
-        drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec, recycle_limit);
         if (limit == 0) {   // the slot tier is not kept: the idle slots' own conversations leave, the incoming one with them
             while (slot_count_ > 0 && evict_oldest(true, recycle_limit)) {}
             if (spill_) spilled_.push_back(std::move(image));
@@ -821,7 +843,7 @@ public:
     // shares the system prompt's root with it), is kept. keep_newest preserves the image being re-parked.
     size_t drop_superseded(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
                            const std::vector<ConversationCheckpoint>& checkpoints, bool cvec,
-                           size_t recycle_limit = 0, bool keep_newest = false) {
+                           size_t recycle_limit = 0, bool keep_newest = false, uint64_t generation = 0) {
         auto held = [&](const ConversationCheckpoint& c) {
             if (c.ids == ids && c.imgs == images) return true;
             for (const auto& k : checkpoints)
@@ -834,7 +856,7 @@ public:
             const ConversationCheckpoint* deepest = nullptr;
             for (const auto& c : e.checkpoints)
                 if (!deepest || c.ids.size() > deepest->ids.size()) deepest = &c;
-            if (e.cvec == cvec && deepest && !deepest->ids.empty() && held(*deepest)) {
+            if (e.adapter_generation == generation && e.cvec == cvec && deepest && !deepest->ids.empty() && held(*deepest)) {
                 SavedConversation gone = std::move(entries_[i]);
                 entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
                 forget(gone);
@@ -870,7 +892,7 @@ public:
     bool put(SavedConversation&& image, size_t held = 0) {
         const size_t n = image.bytes();
         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first
-        drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
+        drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec, 0, false, image.adapter_generation);
         if (!make_room(n, held)) return false;
         image.from_slot = false;
         image.parked_at = image.last_hit = conversation_monotonic_ns();   // a re-park after take() keeps `hits`

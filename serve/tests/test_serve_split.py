@@ -67,6 +67,14 @@ def _preflight(port, origin, host=None):
         return r.headers.get("Access-Control-Allow-Origin")
 
 
+def _preflight_exposed(port, origin):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", method="OPTIONS",
+                                 headers={"Origin": origin, "Access-Control-Request-Method": "POST",
+                                          "Access-Control-Request-Headers": "content-type"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return r.headers.get("Access-Control-Expose-Headers", "")
+
+
 class ParserAndConfig(unittest.TestCase):
     def test_the_defaults_keep_one_socket(self):
         a = build_parser().parse_args([])
@@ -183,6 +191,9 @@ class SplitListeners(unittest.TestCase):
         self._start("k3y")
         page = f"http://localhost:{self.web_port}"
         self.assertEqual(_preflight(self.api_port, page), page)
+        exposed = {h.strip().lower() for h in _preflight_exposed(self.api_port, page).split(",")}
+        self.assertIn("x-lora-generation", exposed)
+        self.assertIn("x-request-id", exposed)
         self.assertEqual(_preflight(self.api_port, f"http://127.0.0.1:{self.web_port}"), f"http://127.0.0.1:{self.web_port}")
         lan = f"http://box.lan:{self.web_port}"                                    # opened by a name the API is reached by
         self.assertEqual(_preflight(self.api_port, lan, host=f"box.lan:{self.api_port}"), lan)

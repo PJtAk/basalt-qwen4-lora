@@ -8,6 +8,7 @@
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/models/qwen4exp/kernels/gdn.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
@@ -165,7 +166,13 @@ st_begin(layer, 15, stream);
     if (!w_out->native_data) {
         quantize_q8_K(b.y, b.y_q8k, g.ssm_value_dim, stream);
         quantize_q8_0(b.y, b.y_q8_0, g.ssm_value_dim, stream);
-    }    if (!gemv_quantized(*w_out, p_out, f_out, b.y_q8_0, b.y_q8k, out, g.ssm_value_dim, g.n_embd,                        v.name("ssm_out.weight"), stream, err, b.y)) return false;    st_end(layer, 15, stream);    return true;}
+    }
+    if (!gemv_quantized(*w_out, p_out, f_out, b.y_q8_0, b.y_q8k, out, g.ssm_value_dim, g.n_embd,
+                        v.name("ssm_out.weight"), stream, err, b.y)) return false;
+    if (g.lora && !g.lora->add(layer, models::qwen4exp::lora::Target::GdnOut, b.y, out, 1, stream, err)) return false;
+    st_end(layer, 15, stream);
+    return true;
+}
 // ================================ the MoE block ================================
 uint64_t moe_buffers_bytes(const ModelGeometry& g, int64_t k) {    const uint64_t parts[] = {        (uint64_t) g.n_embd * 2,
 // x_bf16
@@ -233,6 +240,8 @@ if (!w_sgate->native_data || !w_sup->native_data) {
     native.gate_type = w_sgate->native_type; native.gate_data = w_sgate->native_data;
     native.up_type = w_sup->native_type; native.up_data = w_sup->native_data;
     native.down_type = w_sdown->native_type; native.down_data = w_sdown->native_data;
+    native.lora = g.lora;
+    native.layer = layer;
     // The NativeDense owner publishes one shared workspace for this ordered session stream.
     native.q8_1 = w_sgate->native_q8_1 ? w_sgate->native_q8_1 :
                   w_sup->native_q8_1 ? w_sup->native_q8_1 : w_sdown->native_q8_1;

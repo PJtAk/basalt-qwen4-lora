@@ -9,6 +9,8 @@
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/decode/dmtp.hpp"
 
+namespace basalt::models::qwen4exp::lora { class Bank; }
+
 namespace basalt::models::qwen4exp::generate {
 
 // Startup phases keep their resources on the stack until the following phases return.
@@ -41,6 +43,7 @@ struct Context {
     std::string* err = nullptr;
     double* main_link_gbps = nullptr;
     basalt::core::ModelGeometry* g = nullptr;
+    lora::Bank* lora_bank = nullptr;
     int64_t* K = nullptr;
     std::set<std::string>* skip = nullptr;
     std::vector<std::pair<int32_t, int32_t>>* profile = nullptr;

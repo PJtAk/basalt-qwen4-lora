@@ -116,6 +116,13 @@ $body = '{"model":"qwen4","messages":[{"role":"user","content":"Reply with the w
 See [configuration](docs/configuration/index.md) and [example configurations](docs/configuration/examples.md) for other context sizes and multi-GPU setups.
 The server's own API reference is at `/openapi.json`, rendered as Swagger UI at `/docs` and ReDoc at `/redoc` ([api](docs/api.md)).
 
+## Runtime LoRA for Qwen4-35B-A3B
+
+This checkout adds hot-swappable PEFT LoRA adapters to the Qwen4-35B-A3B
+serving engine, including routed MoE expert down-projection adapters.
+See the [runtime LoRA notes](docs/models/qwen4-lora-qa.md) and
+[prefix-cache documentation](docs/models/qwen4-lora-prefix.md).
+
 ## Models
 
 | Model | Context | Drafter | Images | Pack | Precision |

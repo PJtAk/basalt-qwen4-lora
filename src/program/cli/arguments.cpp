@@ -1,4 +1,5 @@
 #include "arguments.hpp"
+#include "../serve/lora.hpp"
 #include "help.hpp"
 #include "tokens.hpp"
 
@@ -205,6 +206,10 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     case Flag::trace_dir: diag.trace_dir = text; break;
     case Flag::stop_eos: o.stop_eos = true; break;
     case Flag::serve: o.serve = true; break;
+    case Flag::lora_root:
+        if (text.empty()) { basalt::log::error("basalt", "--lora-root needs an absolute directory"); return 2; }
+        o.lora_root = text;
+        break;
     case Flag::reproducible: o.reproducible = true; break;
     case Flag::vision: o.vision = true; o.vision_in_engine = true; break;
     case Flag::vision_external: o.vision = true; break;
@@ -321,6 +326,7 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
 
 std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const model::ModelAdapter* adapter) {
     bool have_tokens = false;
+    bool prompt_cache_given = false, warm_drafter = false;
     const char* arch = adapter != nullptr ? adapter->arch() : nullptr;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -336,6 +342,9 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         model::FlagValue value;
         int code = 0;
         if (!model::read_flag(*row, arch, args, value, code)) return code;
+        if (row->id == model::Flag::prompt_cache) prompt_cache_given = true;
+        if (row->id == model::Flag::drafter)
+            warm_drafter = value.text && (!std::strcmp(value.text, "mtp") || !std::strcmp(value.text, "dflash2"));
         if (const std::optional<int> done = store_flag(*row, value, a, args, o, adapter, have_tokens)) return done;
     }
     if (!o.plan_reclaim.empty() && !o.gpu_plan) {
@@ -355,6 +364,27 @@ std::optional<int> parse_options(int argc, char** argv, CommonOptions& o, const 
         basalt::log::error("basalt", "%s", basalt::core::refuse_settings("--max-running " + std::to_string(o.batch) + ": " + adapter->arch() +
                                                                        " batches at most " + std::to_string(adapter->max_slots()) + " slots").c_str());
         return 2;
+    }
+    if (!o.lora_root.empty()) {
+        if ((!o.serve && !o.gpu_plan) || o.max_running > 1 || o.batch > 1 ||
+            !basalt::program::serve::runtime_lora::canonical_root(o.lora_root)) {
+            basalt::log::error("basalt", "--lora-root needs --serve, one running request and an absolute directory");
+            return 2;
+        }
+        // Generation keys are local to this process. Never open a persistent tier, even for base.
+        o.conversation_cache_disk_mib = 0;
+        // A direct one-token window has no draft history. Speculative reuse is
+        // experimental: require a named, supported drafter and an explicit budget.
+        // Never infer that an auto-picked drafter is safe from the pack alone.
+        if (o.prompt_cache > 0 && (!o.spec_given || o.spec >= 2) && !(warm_drafter && prompt_cache_given)) {
+            basalt::log::info("basalt", "runtime LoRA: prefix reuse off; use --spec 0, or explicitly select "
+                                        "--drafter mtp or dflash2 and set --prompt-cache N");
+            o.prompt_cache = 0;
+        }
+        if (o.prompt_cache == 0) {
+            o.conversation_cache_mib = o.conversation_cache_prefault_mib = 0;
+            o.conversation_cache_slots = 0;
+        }
     }
     if (o.stall_seconds < 0) {
         basalt::log::error("basalt", "--stall-seconds %d: a count of seconds, 0 = never", o.stall_seconds);

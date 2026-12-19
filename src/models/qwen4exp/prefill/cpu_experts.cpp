@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -91,6 +92,7 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
             if (!on_cpu[(size_t) e]) continue;
             kc::ExpertJobMulti j;
             j.blob = m.src->blob(l, e);
+            if (m.g->lora) j.down = m.g->lora->routed_host().expert(l, e);
             if (j.blob == nullptr) { err = "prefill: expert source has no blob"; return false; }
             if (per_exp) {
                 kc::NativeFmt ef;

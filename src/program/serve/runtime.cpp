@@ -275,6 +275,23 @@ void Runtime::start_guard() {
     ready_footprint = (uint64_t) basalt::platform::process_memory().footprint_mib << 20;
 }
 
+void Runtime::forget_cache_generation(uint64_t generation) {
+    // Successful unload, on the solo command stream. The device may already be detached to
+    // base even if a different adapter's conversation still owns the live cells.
+    if (!generation) return;
+    if (request_lora_generation == generation) request_lora_generation = 0;
+    const bool live_owner = live_lora_generation == generation;
+    if (live_owner) {
+        ckd_finish();
+        clear_solo_book();
+        slot_session(0).kv_trim(0);
+        if (conversations) conversations->limit_reuse(0);
+        live_lora_generation = 0;
+    }
+    const size_t erased = conversations ? conversations->erase_generation(generation) : 0;
+    if (live_owner || erased) report_conversations();
+}
+
 void Runtime::clear_conversation_cache() {
     finish_park_prefault(false);   // no job fills a block of the pool while it is emptied
     size_t parked = 0, ram_bytes = 0;

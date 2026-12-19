@@ -219,7 +219,10 @@ __global__ void window_ids_kernel(int32_t* steps, int window, int32_t* ids, long
     const int q = blockIdx.y;
     int32_t* st = steps + q * 4;
     const int n_kv = st[1];
-    const int start = n_kv > window ? n_kv - window : 0;
+    const int low = n_kv > window ? n_kv - window : 0;
+    // mtp_floor_record uses the complement of the first freshly written
+    // cell. Ordinary dense steps have a nonnegative indexer count and no floor.
+    const int start = max(low, ~st[2]);
     const int width = n_kv - start;
     for (int j = blockIdx.x * blockDim.x + threadIdx.x; j < width; j += gridDim.x * blockDim.x)
         ids[q * stride + j] = start + j;
@@ -315,9 +318,14 @@ void gdn_commit_lazy(const GdnCommitLayers& a, CommitCtl* ctl, int must_layers, 
     check("gdn_commit_lazy");
 }
 
-bool gdn_commit_lazy_none(CommitCtl* ctl) {
-    const uint32_t none = 0x40000000u;
-    return basalt::core::device_copy(ctl->w + (size_t) kCtlWords * 10, &none, 4, cudaMemcpyHostToDevice) == cudaSuccess;
+__global__ void gdn_commit_lazy_none_kernel(CommitCtl* ctl) {
+    ctl->w[(size_t) kCtlWords * 10] = 0x40000000u;
+}
+
+bool gdn_commit_lazy_none(CommitCtl* ctl, void* stream) {
+    gdn_commit_lazy_none_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(ctl);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    return cudaStreamSynchronize((cudaStream_t) stream) == cudaSuccess;
 }
 
 

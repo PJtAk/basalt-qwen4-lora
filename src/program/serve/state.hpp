@@ -131,6 +131,12 @@ public:
     virtual ~Runtime();
     int execute();
     Flow dispatch();
+    uint64_t last_lora_generation = 0;   // monotonic id high-water mark, only on the command thread
+    // A generation names a single load, not an adapter directory. Generation 0 is the base model.
+    // The pinned request can differ from the live chain until its predecessor has been parked.
+    uint64_t request_lora_generation = 0, live_lora_generation = 0;
+    void select_cache_generation(uint64_t generation) { request_lora_generation = generation; }
+    void forget_cache_generation(uint64_t generation);
     int run_requests();
     int shutdown();
     int init_protocol();

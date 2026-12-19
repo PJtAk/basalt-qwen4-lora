@@ -18,6 +18,7 @@ int dispatch(Context& context) {
     auto& err = *context.err;
     auto& main_link_gbps = *context.main_link_gbps;
     auto& g = *context.g;
+    auto* lora_bank = context.lora_bank;
     auto& K = *context.K;
     auto& profile = *context.profile;
     auto& peer_hot_share = *context.peer_hot_share;
@@ -165,6 +166,7 @@ int dispatch(Context& context) {
             .err = err,
             .main_link_gbps = main_link_gbps,
             .g = g,
+            .lora_bank = lora_bank,
             .K = K,
             .profile = profile,
             .peer_hot_share = peer_hot_share,

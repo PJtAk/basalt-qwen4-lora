@@ -4,12 +4,52 @@
 #include "models/qwen4exp/adapter.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
+#include "../lora/bank.hpp"
 #include "basalt/model/batch_check.hpp"
 #include "basalt/vision/ffmpeg_api.hpp"
 #include "../../../program/tokenizer/unicode_flags.hpp"
 #include "../../../program/cli/tokens.hpp"
 
 namespace basalt::models::qwen4exp::serve {
+
+bool Session::supports_lora() const { return b_ == 0 && e_.lora_bank != nullptr; }
+
+bool Session::load_lora(uint64_t generation, const std::string& path, std::string& err) {
+    if (!supports_lora()) {
+        err = "runtime LoRA is not enabled for this engine";
+        return false;
+    }
+    return e_.lora_bank->load(generation, path, err);
+}
+
+bool Session::unload_lora(uint64_t generation, std::string& err) {
+    if (!supports_lora()) {
+        err = "runtime LoRA is not enabled for this engine";
+        return false;
+    }
+    return e_.lora_bank->unload(generation, err);
+}
+
+bool Session::set_lora(uint64_t generation, std::string& err) {
+    if (!supports_lora()) {
+        if (generation == 0) return true;
+        err = "runtime LoRA is not enabled for this engine";
+        return false;
+    }
+    return e_.lora_bank->select(generation, err);
+}
+
+void Session::begin_lora_draft(int64_t resume, bool keep_live) {
+    // Includes base requests and exact hits with no prefill. Discard both the slot
+    // and solo proposals (including drawn-token metadata), not the target's state.
+    reset();
+    e_.clear_solo_proposal();
+    e_.solo_skipped_ = false;
+    e_.solo_dpos_ = -1;
+    if (e_.df_on && !keep_live) e_.dflash2.begin_lora_request(b_, resume);
+    if (e_.mtp_on) e_.mtp.begin_lora_request();
+    if (e_.dm_on) e_.dmtp.begin_lora_request();
+}
 
 int64_t Engine::gpu_slots() const {
     int64_t n = xcache.slots();

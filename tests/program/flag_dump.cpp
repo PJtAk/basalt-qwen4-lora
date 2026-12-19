@@ -97,6 +97,7 @@ void dump_common(const CommonOptions& o) {
 
 #if BASALT_MODEL_QWEN4EXP
 void dump_qwen4exp(const basalt::models::qwen4exp::Options& o) {
+    put("qwen4exp.lora_vram_mib", o.lora_vram_mib);
     put("qwen4exp.native_dense", o.native_dense); put("qwen4exp.hc_bf16", o.hc_bf16); put("qwen4exp.window_rows", o.window_rows);
     put("qwen4exp.window_graph_bytes", o.window_graph_bytes); put("qwen4exp.first_request_bytes", o.first_request_bytes); put("qwen4exp.ple_row_cache", o.ple_row_cache);
     put("qwen4exp.ple_inflight", o.ple_inflight); put("qwen4exp.ple_delay_us", o.ple_delay_us); put("qwen4exp.dump_residual", o.dump_residual);

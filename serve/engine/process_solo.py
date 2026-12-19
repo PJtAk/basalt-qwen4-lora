@@ -7,7 +7,11 @@ import time
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied, EngineError
 from serve.prompt import PromptText
-from serve.engine.process_control import ProgressDeadline, _WAKE, _attach_wake
+from serve.lora import engine_key as lora_key
+from serve.engine.process_control import (
+    ProgressDeadline, PP_CHUNK_MAX, PP_FLOOR_TOK_S, PP_SLACK,
+    _WAKE, _attach_wake,
+)
 from serve.engine.process_lines import request_err
 
 
@@ -45,6 +49,9 @@ class EngineSolo:
         run = self._run
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
+        adapter = lora_key(self, sampling)
+        if adapter and embeddings:
+            raise ValueError("LoRA requests support text only")
         text = ids if isinstance(ids, PromptText) else None
         if text is not None and (embeddings or not self.info.get("text_prompt")):
             ids, max_new = text.resolve(int(max_new), self.max_context)    # this engine takes ids
@@ -59,11 +66,11 @@ class EngineSolo:
         if text is not None:
             body = text.text
             clip = " clip=1" if text.clip else ""
-            payload = (f"GENT {int(max_new)}{self.sampling_keys(sampling or {})}{clip} "
+            payload = (f"GENT {int(max_new)}{self.sampling_keys(sampling or {})}{adapter}{clip} "
                        f"{len(body.encode('utf-8'))}{text.header_words()}\n{body}")
         else:
             head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} {embeddings}" if embeddings else \
-                f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}"
+                f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}{adapter}"
             payload = f"{head} {','.join(str(int(t)) for t in ids)}\n"
         # A generator can be resumed or closed after restart. Keep both directions on its original child.
         proc, wlock, lines = run.proc, run.wlock, run.lines

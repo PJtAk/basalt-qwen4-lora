@@ -19,6 +19,8 @@
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/models/qwen4exp/kernels/routed_lora.hpp"
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -82,6 +84,11 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         uint16_t* h16 = static_cast<uint16_t*>(v_.hit_scratch_);
         basalt::kernels::moe::gate_up_tile(ex, tp, v_.mixed_, n, v_.xh16_, h16, cs);
         basalt::kernels::moe::down_tile(ex, tp, h16, dst_buf, cs);
+        // Both the one-token window and the speculative target verifier use these
+        // tiles. Only entries in this invocation's range belong to this tier.
+        if (!g.lora) return true;
+        const models::qwen4exp::lora::RoutedTiles plan{gs, gn, gd, v_.ids_, tp.pairs, tty == 46};
+        return models::qwen4exp::lora::add_routed_tiles(g.lora->routed_slot(l), plan, h16, dst_buf, cs, err);
     };
     if (dm) {   // CUDA0's entries straight into their parts rows; the other tiers are read by the combine
         stamp(l, 19);
@@ -94,7 +101,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         if (tty != 0) {   // MXFP8: CUDA0's groups (P->counts[0]) on the tiles, from the layer input's float rows
             v_.landed_glue_ = false;
             PdlScope ps(pdl, true);   // the route's kernel finishes before the first tile launch; the tile kernels chain by PDL (moe_tile.cu)
-            tiles(P->ptr, P->start, P->counts, P->dst, P->tok, parts_out);
+            if (!tiles(P->ptr, P->start, P->counts, P->dst, P->tok, parts_out)) return false;
         } else if (glue_on) {
             DmGlueArgs ga;
             ga.ids = v_.ids_; ga.ptab = v_.dm_->ptab0 + l * g.n_expert;
@@ -129,7 +136,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         stamp(l, 19);
         if (tty != 0) {
             PdlScope ps(pdl);   // after the plan's kernel; the tiles wait for their inputs (moe_tile.cu)
-            tiles(p_ptr, p_start, p_counts, p_dst, p_tok, parts_out);
+            if (!tiles(p_ptr, p_start, p_counts, p_dst, p_tok, parts_out)) return false;
         } else {
             grouped(p_ptr, p_start, p_counts, 0, parts_out);
         }
@@ -143,8 +150,9 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             copy_i32_from_mapped(pl, v_.m_plan_, v_.plan_i32_, cs);
         }
         stamp(l, 19);
-        if (tty != 0) tiles(p_ptr, p_start, p_counts, p_dst, p_tok, hit_out);
-        else grouped(p_ptr, p_start, p_counts, 0, hit_out);
+        if (tty != 0) {
+            if (!tiles(p_ptr, p_start, p_counts, p_dst, p_tok, hit_out)) return false;
+        } else grouped(p_ptr, p_start, p_counts, 0, hit_out);
         stamp(l, 20);
         if (v_.device_plan_) wait_flag_ge_or(v_.m_flagB_, ring, v_.skip_, cs);
         else wait_flag_ge(v_.m_flagB_, ring, cs);                 // the PCIe groups are planned
@@ -160,8 +168,9 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         stamp(l, 21);
         // the PCIe share is pcie_frac of the misses: a few groups when the cache is cold, usually none (none when the
         // share is 0), so its launch is kPcieGroupRows block rows striding over the groups, not cap of them
-        if (tty != 0) tiles(p_ptr2, p_start2, p_counts + 2, p_dst, p_tok, hit_out);
-        else grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRowsHost, hit_out);
+        if (tty != 0) {
+            if (!tiles(p_ptr2, p_start2, p_counts + 2, p_dst, p_tok, hit_out)) return false;
+        } else grouped(p_ptr2, p_start2, p_counts + 2, kPcieGroupRowsHost, hit_out);
         stamp(l, 22);
         if (v_.device_plan_) {   // no CPU share when the device planned the group: its rows are zeros
             wait_flag_ge_or(v_.m_flag_, ring, v_.skip_, cs);

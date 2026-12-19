@@ -10,8 +10,11 @@
 // heads at g in [-30, -5], a tenth at g = -1e-6), at T up to 32768 (a whole production chunk in one call); every output
 // and state must be finite.
 //   gdn_chunk_parity [seed]          the checks
+//   gdn_chunk_parity --lora-only     A3B LoRA input checks without the large recurrence stress cases
 //   gdn_chunk_parity --bench         and the timings at T = 4096, 16384 and 32768 (one layer), old and new alternating
 #include "basalt/kernels/gdn_prompt.hpp"
+#include "basalt/kernels/bf16_bits.hpp"
+#include "basalt/prefill/i8_gemm.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -300,6 +303,48 @@ void run_new(const Inputs& in, Bufs& b, int64_t T) {
                                     b.y16, T, nullptr);
 }
 
+// A3B: keeping the gated norm for LoRA must leave the base projection's INT8 codes and scales
+// untouched, including when those FP16 rows reuse the qkv input of the chunk.
+int check_gdn_lora(int T, uint64_t seed, basalt::kernels::GdnGate act) {
+    namespace i8 = basalt::prefill::i8;
+    constexpr int heads = 32, width = heads * S, channels = (2 * HK + heads) * S;
+    constexpr size_t state_n = (size_t) S * width, hist_n = (size_t) channels * 3;
+    Inputs in(T, seed);
+    Bufs b(T);
+    auto bf16 = [](const float* data, size_t count) {
+        const auto src = down(data, count);
+        std::vector<uint16_t> bits(count);
+        std::transform(src.begin(), src.end(), bits.begin(), [](float x) { return basalt::kernels::bf16_from_f32(x); });
+        auto* dst = dalloc<uint16_t>(count);
+        ck(cudaMemcpy(dst, bits.data(), count * sizeof(uint16_t), cudaMemcpyHostToDevice), "bf16 input");
+        return dst;
+    };
+    auto* qkv = bf16(in.qkv, (size_t) T * channels);
+    auto* z = bf16(in.z, (size_t) T * width);
+    auto* plane = dalloc<int8_t>(i8::plane_bytes(T, width));
+    auto* scales = i8::plane_scales(plane, T, width);
+    auto run = [&](bool keep) {
+        ck(cudaMemcpy(b.state, in.state0, state_n * sizeof(float), cudaMemcpyDeviceToDevice), "state");
+        ck(cudaMemcpy(b.hist, in.hist0, hist_n * sizeof(float), cudaMemcpyDeviceToDevice), "history");
+        basalt::kernels::gdn_recurrence_bf16(b.state, b.hist, qkv, in.conv_w, in.gate, in.beta, z, in.gamma, EPS,
+                                              b.work, b.yb, T, nullptr, act, nullptr, nullptr, nullptr, nullptr, heads,
+                                              keep ? nullptr : plane, keep ? nullptr : scales, keep ? qkv : nullptr);
+        if (keep) i8::quantize(qkv, i8::In::F16, T, width, width, plane, nullptr);
+        ck(cudaDeviceSynchronize(), "GDN norm");
+    };
+    run(false);
+    const auto codes = down(plane, (size_t) T * width);
+    const auto amax = down(scales, T), state = down(b.state, state_n), history = down(b.hist, hist_n);
+    ck(cudaMemset(plane, 0, i8::plane_bytes(T, width)), "clear plane");
+    run(true);
+    const bool ok = codes == down(plane, codes.size()) && amax == down(scales, T) &&
+                    state == down(b.state, state_n) && history == down(b.hist, hist_n) &&
+                    std::all_of(amax.begin(), amax.end(), [](float x) { return std::isfinite(x) && x > 0; });
+    cudaFree(plane); cudaFree(z); cudaFree(qkv);
+    std::printf("GDN LoRA norm T=%d: INT8 plane, state and history %s\n", T, ok ? "match" : "FAIL");
+    return !ok;
+}
+
 struct Err {
     double rms, worst;   // relative RMS, worst absolute over the largest reference magnitude
 };
@@ -472,11 +517,22 @@ void bench(int64_t T) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    bool do_bench = false;
+    bool do_bench = false, lora_only = false;
     uint64_t seed = 0x5EED;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--bench")) do_bench = true;
+        else if (!std::strcmp(argv[i], "--lora-only")) lora_only = true;
         else seed = std::strtoull(argv[i], nullptr, 0);
+    }
+    if (lora_only) {
+        if (do_bench) return 2;
+        int n = 0;
+        const auto status = cudaGetDeviceCount(&n);
+        if (status == cudaErrorInsufficientDriver || status == cudaErrorNoDevice || (status == cudaSuccess && !n)) {
+            std::puts("SKIP: CUDA GPU/driver unavailable");
+            return 77;
+        }
+        ck(status, "devices");
     }
     cudaDeviceProp p{};
     ck(cudaGetDeviceProperties(&p, 0), "props");
@@ -485,6 +541,9 @@ int main(int argc, char** argv) {
     if (do_bench) {
         for (int64_t T : {4096, 16384, 32768}) bench(T);
     } else {
+        fails += check_gdn_lora(1, seed, basalt::kernels::GdnGate::Sigmoid);
+        fails += check_gdn_lora(17, seed + 17, basalt::kernels::GdnGate::Silu);
+        if (lora_only) return fails ? 1 : 0;
         for (int64_t T : {1, 5, 16, 17, 100, 1000, 4099}) fails += check(T, seed + (uint64_t) T);
         // the decay's extremes, and a whole production chunk in one call
         for (int64_t T : {100, 1000, 4099}) fails += check(T, seed + (uint64_t) T, 1);

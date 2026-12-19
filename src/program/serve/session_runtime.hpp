@@ -198,6 +198,9 @@ public:
         bool ok() const { return true; }
         SessionRequest& q_;
     };
+    void draft_begin(bool keep_live = false) override {
+        if (!rt_.o.lora_root.empty()) rt_.session().begin_lora_draft(resume, keep_live);
+    }
     Flow decode_begin() { return Flow::proceed; }
     void seed_tiers() {}
     // session_request.cpp

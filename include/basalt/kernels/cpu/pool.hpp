@@ -21,6 +21,7 @@
 #pragma once
 
 #include "basalt/kernels/cpu/expert.hpp"
+#include "basalt/kernels/cpu/expert_delta.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/platform/cpu.hpp"
 
@@ -48,6 +49,7 @@ struct ExpertJobMulti {
     const void* nact[MAXT] = {};
     /// optional per-job format override for v8 per-expert layers (falls back to batch format when null).
     const NativeFmt* fmt = nullptr;
+    ExpertDelta down;   // optional; rank <= kNativeMaxFF, factors live through the batch
 };
 
 /// How worker threads are allocated across physical/logical CPU cores.  `All` uses every core and is the default; the
@@ -300,7 +302,7 @@ private:
     ExpertJobMulti* mjobs_ = nullptr;
     struct SplitBufMulti {
         alignas(64) float ff[MAXT][kNativeMaxFF];
-        alignas(64) float exl3_u[MAXT][kNativeMaxFF];   // pre-Hadamard up rows for 16-row EXL3 pool splitting
+        alignas(64) float exl3_u[MAXT][kNativeMaxFF];   // pre-Hadamard up rows, then the optional down update's reduced rows
         ActQ a2[MAXT];
         alignas(64) uint8_t hq[MAXT][kNativeHBytes];   // native down activations
     };

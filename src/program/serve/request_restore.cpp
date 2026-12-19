@@ -54,23 +54,21 @@ void Request::respell_prompt() {
     };
     if (runtime_.live_ok && runtime_.live_imgs.empty() && runtime_.cvec_cached == want_cvec)
         offer(runtime_.live, slot_name(own_slot));
-    // the live chain's checkpoints: a prompt that leaves the conversation at an earlier turn (a client's fork that
     // shares its history up to there) meets one of them, not the live end
     if (runtime_.cvec_cached == want_cvec)
         for (const ConvCheckpoint& c : runtime_.checks)
             if (c.imgs.empty()) offer(c.ids, [&] { return "a checkpoint of " + slot_name(own_slot)(); });
-    if (!in_slot && runtime_.slots_share_cells())
-        for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
+    if (runtime_.o.lora_root.empty() && !in_slot && runtime_.slots_share_cells())        for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
             const BSlot& sl = runtime_.bs[(size_t) b];
             if (b != own_slot && !sl.active && sl.cached && sl.cvec == want_cvec && sl.imgs.empty()) offer(sl.ids, slot_name(b));
         }
     // the parked tiers: the RAM cache's entries stay put until the restore below takes one; a stored conversation's
     // ids live under the disk store's lock, so the one that meets the prompt is copied out
-    runtime_.conversations->each_live_ids(want_cvec, [&](const std::vector<int32_t>& held) {
+    runtime_.conversations->each_live_ids(want_cvec, runtime_.request_lora_generation, [&](const std::vector<int32_t>& held) {
         offer(held, [] { return std::string("a conversation parked in RAM"); });
     });
     std::vector<int32_t> stored;
-    if (runtime_.disk.enabled())
+    if (runtime_.o.lora_root.empty() && runtime_.disk.enabled())
         runtime_.disk.each_live_ids(want_cvec, [&](const std::vector<int32_t>& held) {
             if (offer(held, [] { return std::string("a conversation on disk"); })) {
                 stored = held;
@@ -112,6 +110,13 @@ Flow Request::restore() {
     // solo session that carries the slot's state, with the slot's own conversation bookkeeping swapped in
     // for the request (the solo one is put back after it)
     slot_b = runtime_.solo_slot >= 0 ? runtime_.solo_slot : runtime_.admit_slot;
+    const bool scoped = !runtime_.o.lora_root.empty();
+    // Batch slots do not carry a generation. LoRA uses GEN on the solo session only.
+    if (scoped && slot_b >= 0) {
+        std::printf("ERR runtime LoRA requires the solo session\n");
+        return Flow::error;
+    }
+    const bool same_generation = runtime_.live_lora_generation == runtime_.request_lora_generation;
     in_slot = runtime_.slot0_solo() && slot_b > 0;
     solo_req = in_slot && runtime_.solo_slot > 0;   // decoded here, solo-style, on the slot's own state
     batch_first = in_slot && !solo_req;
@@ -160,7 +165,7 @@ Flow Request::restore() {
     if (!in_slot) runtime_.solo_draft_back(true);   // when a request in another slot ended before it gave them back
     runtime_.solo_busy = !in_slot;
     // slot 0 is the solo session: what an idle slot 0 holds is the live conversation, in place
-    if (runtime_.slot0_solo() && !in_slot && !runtime_.bs.empty() && runtime_.bs[0].cached && !runtime_.bs[0].active) {
+    if (!scoped && runtime_.slot0_solo() && !in_slot && !runtime_.bs.empty() && runtime_.bs[0].cached && !runtime_.bs[0].active) {
         BSlot& s0 = runtime_.bs[0];
         own_partial = same_partial(s0);
         own_partial_from0 = s0.partial_from0;
@@ -183,11 +188,10 @@ Flow Request::restore() {
     from_live = false;
     // the slot this request reads into: its own conversation is `live` already
     own_slot = in_slot ? slot_b : runtime_.slot0_solo() ? 0 : -1;
-    // every source checks its own control-vector state: a parked conversation may hold the wanted one when the live
-    // conversation does not
-    if (runtime_.o.prompt_cache > 0) respell_prompt();
-    if (runtime_.o.prompt_cache > 0 && want_cvec == runtime_.cvec_cached) {
-        if (runtime_.live_ok && starts_with(runtime_.live, runtime_.live_imgs)) { resume = (int64_t) runtime_.live.size(); from_live = true; }
+    // A score request may retain a forced suffix past n in ids32; do not match it as a prompt.
+    const bool allow_cached = !scoped || (runtime_.o.prompt_cache > 0 && ppl == nullptr);
+    if (allow_cached && same_generation && runtime_.o.prompt_cache > 0 && want_cvec == runtime_.cvec_cached) {
+        respell_prompt();        if (runtime_.live_ok && starts_with(runtime_.live, runtime_.live_imgs)) { resume = (int64_t) runtime_.live.size(); from_live = true; }
         for (const ConvCheckpoint& c : runtime_.checks)
             if ((int64_t) c.ids.size() > resume && starts_with(c.ids, c.imgs)) {
                 resume = (int64_t) c.ids.size();
@@ -209,7 +213,7 @@ Flow Request::restore() {
         return starts_with(ids, imgs) && runtime_.slot_copy_possible(slot, (int64_t) ids.size());
     };
     SlotStart<ConvCheckpoint> from;
-    if (runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints()) {
+    if (!scoped && runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints()) {
         from = slot_start(runtime_.bs, own_slot, want_cvec, resume, runtime_.slots_share_cells() && !in_slot, eligible);
         // The solo session's chain is slot 0's conversation, a source for requests in another slot.
         if (in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec)
@@ -220,13 +224,16 @@ Flow Request::restore() {
     slot_tokens = from.tokens;
     slot_ck = from.at;
     slot_chain = from.chain;
-    parked = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec);
+    const auto find_park = [&] {
+        return runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, runtime_.request_lora_generation);
+    };
+    parked = allow_cached ? find_park() : basalt::core::ConversationCache::Match{};
 
     in_tokens = parked.tokens;   // where the incoming image continues: the RAM tier's match or the disk's
     in_live = parked.live;
     // the disk tier, when it holds a longer start than every other source: read back cut at its match, after the
     // RAM guard's wait below (the read takes RAM)
-    on_disk = runtime_.disk.enabled() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec)
+    on_disk = !scoped && runtime_.disk.enabled() ? runtime_.disk.best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec)
                        : basalt::core::ConversationStore::Match{};
     from_disk = on_disk.tokens > std::max({resume, slot_tokens, parked.tokens});
     incoming_lent = false;
@@ -362,7 +369,7 @@ Flow Request::restore() {
             in_live = true;
         }
         if (!incoming) {   // not read: the RAM tier's match, when the shed left one
-            const auto again = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec);
+            const auto again = find_park();
             if (again.tokens > std::max(resume, slot_tokens)) {
                 incoming_lent = runtime_.conversations->shares_start_only(again);
                 runtime_.conversations->note_hit(again.index);
@@ -373,6 +380,8 @@ Flow Request::restore() {
         }
     }
     mark_first_phase(FirstTokenTiming::Disk);
+    if (incoming && incoming->adapter_generation != runtime_.request_lora_generation)
+        drop_incoming();
     if (incoming) slot_source = -1;
     // a read that gave way in this slot, the same request again: on with it as if it had not stopped
     if (own_partial && from_live && !incoming && slot_source < 0) {
@@ -388,7 +397,7 @@ Flow Request::restore() {
     // or incoming restore overwrites the positional state it requires.
     if (const Flow flow = make_room(); flow != Flow::proceed) return flow;
     const bool untiered = runtime_.bs.size() == 1 && !runtime_.conversations->enabled() && !runtime_.disk.enabled();
-    const bool skip_untiered = untiered && incoming && runtime_.live_ok && incoming->cvec == runtime_.cvec_cached &&
+    const bool skip_untiered = same_generation && untiered && incoming && runtime_.live_ok && incoming->cvec == runtime_.cvec_cached &&
         basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
     if (!skip_untiered && (!from_live || incoming || slot_source >= 0) &&
         !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 ? 0 : resume)) {
@@ -396,7 +405,13 @@ Flow Request::restore() {
         return Flow::error;
     }
     mark_first_phase(FirstTokenTiming::Park);
-    if (slot_source >= 0) {
+    if (!same_generation) {
+        // Only now is the outgoing live KV and its checkpoint chain free to be overwritten.
+        // A failed bind, rejected prompt or cancelled RAM wait must leave its original owner intact.
+        runtime_.clear_solo_book();
+        runtime_.conversations->limit_reuse(0);
+        runtime_.live_lora_generation = runtime_.request_lora_generation;
+    }    if (slot_source >= 0) {
         const auto t0 = Clock::now();
         bool held = true;
         if (slot_ck != nullptr) {   // a window beside the park may have moved or dropped its chain's checkpoints
@@ -507,6 +522,7 @@ Flow Request::restore() {
             runtime_.conversations->recycle_slot(std::move(*incoming),
                 runtime_.park_recycle_limit(runtime_.park_prefault_segments((int64_t) runtime_.live.size())));
     }
+    const bool restored_incoming = incoming.has_value();
     if (incoming) {
         drop_incoming();   // its running state and checkpoints are in the session now
         const double restore_ms = std::chrono::duration<double, std::milli>(Clock::now() - restore_t0).count();
@@ -554,12 +570,13 @@ Flow Request::restore() {
         if (!session_reset()) return Flow::error;
         runtime_.checks.clear();
     }
-    draft_begin();
+    const bool keep_live_draft = same_generation && !restored_incoming &&
+        slot_source < 0 && from_live && resume > 0;
+    draft_begin(keep_live_draft);
     mark_first_phase(FirstTokenTiming::Restore);
     // a request that continues the conversation it found exactly (tool calls: the client sends every reply back as it
     // came, reasoning and all) leaves the anchor where the run began; any other starts a run at its own turn end
-    turn_anchor = !from_live || resume == 0 || (slot_source >= 0 && slot_ck != nullptr);
-    read_from = resume;
+    turn_anchor = !from_live || resume == 0 || (slot_source >= 0 && slot_ck != nullptr);    read_from = resume;
     drop_stale_reuse();   // another session may have overwritten the cells since
     runtime_.conversations->limit_reuse(read_from);
     runtime_.pp_total = n;

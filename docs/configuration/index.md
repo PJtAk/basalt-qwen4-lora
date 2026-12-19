@@ -73,6 +73,7 @@ Command line `--name`; the Where column says which config block takes it.
 | `alias` | entry only | string | name in the file | The model name the API reports. |
 | `host` | server | address | `127.0.0.1` | Listen address. `0.0.0.0` serves the network; never without `api-key`. |
 | `port` | server | integer | `8080` | TCP port. |
+| `lora-adapter` | server | adapter name | none | Load this adapter from `--lora-root` when the model starts, and select it by default in the built-in chat. Requires a single Qwen4 model with one running request. The chat can still select the base model. |
 | `pool-spread` | server | switch | off | In request pools, route requests without a session ID by load first, with prompt-prefix matching as the tie-break. |
 | `web-host` | server | address | `127.0.0.1` | The page's listen address. Needs `web-port`. |
 | `web-port` | server | integer, not `port` | none (one port) | The page's own port. The page, its data, `/status` and the model controls listen on `web-host`/`web-port` and the client APIs (`/v1/*`, Anthropic, Kobold, `/metrics`) on `host`/`port`; each answers 404 for the other's routes, `/health` answers on both, and `api-key` guards both. Omitted: one port serves everything. [running](../running.md#the-page-on-its-own-port---web-port) |
@@ -231,6 +232,9 @@ free memory when measured and `batch_slots_kept_mib` the amount set aside in the
 
 <!-- flag rows: server engine -->
 | Setting | Where | Type, values | Default | What it does |
+
+| `lora-root` | entry or engine | absolute directory | off | Qwen4-35B-A3B. Allow runtime LoRA from trusted subdirectories only. One model, one GPU, one running request. In-memory prefixes are isolated by adapter load and base model. Disk conversation caching is disabled. With `--spec 0` or `--spec 1` the usual prompt-cache default applies. Speculative reuse requires both a named drafter (`--drafter mtp` or `--drafter dflash2`) and an explicit positive `--prompt-cache`. Automatic drafter selection and active DMTP are cold. Use `--prompt-cache 0` for cold requests. |
+| `lora-vram-mib` | entry or engine | MiB (1-105) | 105 | Qwen4-35B-A3B with `--lora-root`. Reserve VRAM at startup for the largest active adapter's non-routed FP32 factors, before sizing the expert cache. Descriptors and scratch use additional VRAM. A smaller value can leave room for more experts with `--expert-cache auto`; it does not change the host budgets for the adapter registry or mapped routed factors. Oversized adapters fail to register; restart with a larger reserve to load them. |
 | --- | --- | --- | --- | --- |
 | `prompt-cache` | entry or engine | integer | 6 | Conversation checkpoints a conversation keeps, about 118 MB of RAM each on Flash-Next. `0` reads every prompt from the start. |
 | `checkpoint-pool-mib` | entry or engine | MiB | 4096 | Page-locked RAM the checkpoints of every slot share, held from start (never more than the slots can hold). The pool is capped by the host RAM the load leaves; Flash-Next holds one conversation's checkpoints before its RAM copy, so the slots never take RAM from the experts. Past it the least recently used checkpoint leaves. An asked pool below two checkpoints stops the start; one that the RAM cap leaves below two is turned off with a warning, and the start goes on without a pool. |

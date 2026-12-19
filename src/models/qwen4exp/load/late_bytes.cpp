@@ -32,6 +32,7 @@ uint64_t batch_graph_budget(int rows, int64_t left, bool batch_windows) {
 LateBytes late_bytes(const LateAsk& a, int rows, uint64_t graph_budget, bool taken) {
     LateBytes b;
     b.pin_map = basalt::core::pin_mapping_bytes(a.pinned);
+    b.lora_map = a.lora_map;
     if (!a.serve) return b;
     b.windows = rows > 0 ? window_bytes(a, rows) : 0;
     b.draft_bind = a.draft_bind;

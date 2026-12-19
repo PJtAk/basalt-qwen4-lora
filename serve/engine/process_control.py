@@ -11,6 +11,7 @@ from serve.api.logprobs import parse_line as logprob_line, token as logprob_toke
 from serve.engine import suspend
 from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
 from serve.util import vram
+from serve.lora import checked_name
 from serve.engine.process_lines import request_err
 
 
@@ -257,6 +258,39 @@ class EngineControl:
         """Resize the expert cache to leave `reserve_mib` free (None: the starting reserve); returns the engine's
         figures. Caller holds the service FIFO. ValueError carries the engine's refusal."""
         return self._vram_command("VRAM" + ("" if reserve_mib is None else f" {int(reserve_mib)}"), timeout)
+
+    def lora_command(self, generation: int, name: str | None = None, timeout: float = 120.0) -> None:
+        """Register or unload an adapter between requests. A missing or malformed ACK makes state uncertain:
+        retire the process rather than reuse the stream or report an unconfirmed mutation."""
+        if self.batch or self.info.get("lora") != 1 or not self.lora_root:
+            raise ValueError("this engine does not support runtime LoRA in solo mode")
+        if not self.alive():
+            raise EngineDied("the engine is not running")
+        if type(generation) is not int or not 0 < generation < (1 << 64):
+            raise ValueError("invalid LoRA generation")
+        op = f"LOAD {generation} {checked_name(name)}" if name is not None else f"UNLOAD {generation}"
+        try:
+            self._send("LORA " + op)
+            deadline = time.monotonic() + timeout
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise queue.Empty
+                line = self.lines.get(timeout=left)
+                if line is _WAKE:
+                    continue
+                if line is None:
+                    raise EngineDied("the engine ended during a LoRA command")
+                if line.strip() == f"LORA OK {generation}":
+                    return
+                if line.startswith("LORA ERR "):
+                    raise ValueError(line[9:].strip() or "the engine refused the LoRA command")
+                raise EngineDied("the engine returned an unexpected LoRA acknowledgement")
+        except (EngineDied, queue.Empty) as e:
+            self._retire("the LoRA command was not acknowledged")
+            if isinstance(e, queue.Empty):
+                raise EngineDied("the LoRA command timed out") from None
+            raise
 
     def can_sleep(self) -> bool:
         return suspend.available()

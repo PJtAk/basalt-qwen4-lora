@@ -400,12 +400,12 @@ GdnCommitLayers lazy_args(const Lazy& z) {
     a.C = C; a.h_k = HK; a.h_v = HV; a.n_layers = z.g.nl; a.n_keep = z.commit;
     return a;
 }
-void lazy_init(Lazy& z, std::mt19937& rng, int nl) {
+void lazy_init(Lazy& z, std::mt19937& rng, int nl, cudaStream_t s) {
     z.g = make_gdn(rng, nl);
     CK(cudaMalloc(&z.commit, (2 + MT) * 4));
     CK(cudaMalloc(&z.ctl, sizeof(CommitCtl)));
     CK(cudaMemset(z.ctl, 0, sizeof(CommitCtl)));
-    if (!gdn_commit_lazy_none(z.ctl)) { std::printf("gdn_commit_lazy_none failed\n"); std::exit(1); }
+    if (!gdn_commit_lazy_none(z.ctl, s)) { std::printf("gdn_commit_lazy_none failed\n"); std::exit(1); }
     z.h_begun = mapped<uint32_t>(1, &z.d_begun);
     z.h_epoch = mapped<int32_t>(1, &z.d_epoch);
     CK(cudaMalloc(&z.stop, 4));
@@ -428,7 +428,7 @@ bool lazy_tests(cudaStream_t s) {
     std::mt19937 rng(23);
     constexpr int NL = 5;
     Lazy z;
-    lazy_init(z, rng, NL);
+    lazy_init(z, rng, NL, s);
     const size_t bytes = (size_t) NL * GDN_FLOATS * 4;
     auto reset = [&] {
         CK(cudaMemcpy(z.g.state, z.g.state0, bytes, cudaMemcpyDeviceToDevice));
@@ -533,7 +533,7 @@ bool lazy_tests(cudaStream_t s) {
         auto settle = [&](const GdnCommitLayers& a, bool none) {
             gdn_commit_finish(a, z.ctl, s, FIN_BLOCKS);
             CK(cudaStreamSynchronize(s));
-            if (none && !gdn_commit_lazy_none(z.ctl)) { std::printf("gdn_commit_lazy_none failed\n"); std::exit(1); }
+            if (none && !gdn_commit_lazy_none(z.ctl, s)) { std::printf("gdn_commit_lazy_none failed\n"); std::exit(1); }
         };
         auto lazy_window = [&] {   // a window of the lazy form: its finisher, then its layers' launches
             gdn_commit_finish(first, z.ctl, s, FIN_BLOCKS);
@@ -664,7 +664,7 @@ bool lazy_tests(cudaStream_t s) {
 void lazy_bench(cudaStream_t s) {
     std::mt19937 rng(29);
     Lazy z;
-    lazy_init(z, rng, 35);
+    lazy_init(z, rng, 35, s);
     set_commit(z.commit, 3, 100);
     cudaEvent_t e0, e1;
     CK(cudaEventCreate(&e0)); CK(cudaEventCreate(&e1));
@@ -702,7 +702,7 @@ void lazy_bench(cudaStream_t s) {
         pf.p[0] = wbuf; pf.n[0] = WB; pf.ids = ids; pf.n_ids = 20; pf.n_expert = 512; pf.ptab = ptab;
         const uint32_t waiting = 5u | 0x80000000u;
         CK(cudaMemcpy(z.stop, &waiting, 4, cudaMemcpyHostToDevice));
-        if (!gdn_commit_lazy_none(z.ctl)) { std::printf("gdn_commit_lazy_none failed\n"); std::exit(1); }   // nothing owed
+        if (!gdn_commit_lazy_none(z.ctl, s)) { std::printf("gdn_commit_lazy_none failed\n"); std::exit(1); }   // nothing owed
         char* flush = nullptr;
         CK(cudaMalloc(&flush, (size_t) 256 << 20));
         const double ra = timed([&] {

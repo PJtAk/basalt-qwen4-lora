@@ -22,6 +22,7 @@
 #include "basalt/models/vram_reserve.hpp"
 #include "basalt/program/flag_rules.hpp"
 #include "context.hpp"
+#include "../lora/bank.hpp"
 #include "late_bytes.hpp"
 #include "peer_keep.hpp"
 #include "pin_plan.hpp"
@@ -504,6 +505,14 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
         p.host.pinned += 2 * k.dflash2_book;
     }
     c.workspace += core::cuda_malloc_bytes((uint64_t) n_vocab * 4);   // the logits
+
+    // Runtime LoRA arena: ordinary factors, descriptors and CUDA workspace.
+    if (!o.lora_root.empty()) {
+        c.workspace += core::cuda_malloc_bytes(
+            lora::Bank::ordinary_bytes(o.lora_vram_mib) +
+            lora::Device::overhead()
+        );
+    }
     // the MTP drafter where the block drafter does not run (run_engine): its K/V on CUDA0 counts toward the KV floor
     const core::ModelGeometry* draft_ptr = k.has_mtp ? &k.draft : nullptr;
     const bool mtp_on = draft_ptr != nullptr && spec >= 2;
@@ -548,6 +557,9 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     la.checkpoint_layers = o.serve && o.prompt_cache > 0 ? g.n_layers : 0;
     la.draft_bind = k.draft_bind;
     la.peer_prompt = peer_prompt.main;
+    la.lora_map = o.lora_root.empty()
+        ? 0
+        : lora::Bank::late_vram();
     // the free memory the start sizes its cache from: after the prompt path's handle and the windows' kernel tables
     const int64_t sizing_free = (int64_t) c.free - (int64_t) (c.weights + c.workspace + c.kv + serve::kPromptHandleBytes);
     const auto window_b = [&la](int rows) -> int64_t { return (int64_t) generate::window_bytes(la, rows); };
@@ -653,6 +665,10 @@ void plan_memory(const model::MemoryAsk& ask, model::MemoryPlan& p) {
     p.host.experts = n_experts - on_gpus_full;
     p.host.expert_bytes = experts_bytes;
     p.host.pinned += checkpoints + peer_prompt.host;
+
+    // Runtime routed LoRA window is pinned on demand after startup.
+    if (!o.lora_root.empty())
+        p.host.pinned += lora::Device::kRoutedBytes;
     if (const uint64_t ple = tensor_bytes(tensors, "per_layer_token_embd.weight"); ple > 0) {
         p.host.ple_mode = ask.req.ple_io;
         if (ask.req.ple_io == "ram") p.host.ple = ple;

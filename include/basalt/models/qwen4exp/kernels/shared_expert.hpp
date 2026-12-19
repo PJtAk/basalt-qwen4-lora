@@ -18,6 +18,8 @@
 
 #include "basalt/models/qwen4exp/kernels/s_gemv.hpp"
 
+namespace basalt::models::qwen4exp::lora { class Device; }
+
 namespace basalt::kernels {
 
 /// Optional native GGUF projections. Each supported type with nonnull data
@@ -32,6 +34,9 @@ struct NativeSharedWeights {
     const void* up_data = nullptr;
     const void* down_data = nullptr;
     void* q8_1 = nullptr;
+    // The target model's shared down projection only. Dense FFNs and draft weights leave these unset.
+    const models::qwen4exp::lora::Device* lora = nullptr;
+    int64_t layer = -1;
 };
 
 /// Bytes of caller-owned scratch `shared_expert` needs.  **THE KERNEL ALLOCATES NOTHING**:

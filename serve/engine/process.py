@@ -40,6 +40,8 @@ Protocol (one line each):
     `more=1` on a BGEN: another request waits to be admitted, so the engine waits briefly for its lines before its next round.
   * solo in a slot (INFO solo_any_slot=1): `SGEN <slot> <max_new> [k=v ...] <ids>` (SGENI with embeddings) is a GEN on
     that slot's own state, answered like a GEN.
+  * solo (INFO lora=1): LORA LOAD <generation> <name>, LORA UNLOAD <generation> -> LORA OK <generation> or
+    LORA ERR <why>. GEN and GENT take lora=<generation>; without the key the engine always binds the base.
   * `VRAM [mib]` -> `VRAM k=v ...`; `QUIT` ends the engine.
   * `TRACE` -> `TRACE path=<file>` with a flight recorder dump (`--trace-ring`), or `TRACE ERR <why>` (a dump
     is being written, the recorder is off, the dump did not finish).  At any time, also while a request decodes;
@@ -59,6 +61,7 @@ import json
 import math
 import os
 import queue
+import re
 import signal
 import subprocess
 import threading
@@ -266,6 +269,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                  env: dict | None = None, lazy: bool = False):
         self.spawn = (engine_bin, list(args), cwd, log, env)   # to start it again
         self.model_path = flag_value(args, "--model") or ""
+        self.lora_root = flag_value(args, "--lora-root")
         self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
         self.log_path = log
 
@@ -630,7 +634,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
 
     def _restart(self, tries):
         # A solo start omits batch_slots and a full grant omits the reason for a reduction.
-        info = {k: v for k, v in self.info.copy().items() if not k.startswith("batch_slots")}
+        info = {k: v for k, v in self.info.copy().items() if k != "lora" and not k.startswith("batch_slots")}
         with self.slot_cv:
             self.starting = True                 # prepare() answers 503 meanwhile
         self.loading, self.load_status = True, {}

@@ -2,6 +2,7 @@
 #include "basalt/core/expert_source.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
+#include "basalt/models/qwen4exp/lora/routed.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -344,6 +345,8 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
                 jo = (int16_t) njobs++;
                 ExpertJobMulti& nj = d.jobs_multi[(size_t) jo];
                 nj.blob = b;
+                // The device plan has already taken its rows. Reset reused jobs even on an unadapted layer.
+                nj.down = d.lora ? d.lora->expert(d.layers, e) : ExpertDelta{};
                 nj.nt = 0;
                 if (per_exp) {
                     const auto& lf = lay.fmt[(size_t) d.layers];

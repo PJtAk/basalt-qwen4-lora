@@ -23,7 +23,7 @@ struct Verifier::WindowRecorder {
     bool inputs();
     bool ple_fork();
     bool pre(int64_t l);
-    bool gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split);
+    bool gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split, float* norm_out);
     bool qsa(int64_t l, const LayerView& v, bool read_q8);
     bool post(int64_t l);
     bool dense_ffn(int64_t l, const LayerView& v);   // a dense model's feed-forward in place of the router, the experts and the combine

@@ -3,6 +3,7 @@
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
 
 namespace basalt::prefill {
@@ -35,22 +36,19 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;
-    if (!g.native_dense) {
-        // the norm writes ssm_out's int8 activations into the bound plane
-        void* plane = m.gemm.i8_plane();
-        gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, nullptr, nullptr, (int) HV, (int8_t*) plane,
-                            i8::plane_scales(plane, T, K));
-        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
-            return false;
-    } else {
-        // native GGUF blocks: the norm's BF16 rows as the FP16 rows of the dequantized product
-        gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
-                            m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, m.yn, nullptr, (int) HV, nullptr, nullptr);
-        bf16_to_f16(m.yn, m.yn, T * K, m.cs);
-        if (!dense_proj(m.gemm, true, v, m.yn, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
-            return false;
-    }
+    using models::qwen4exp::lora::Target;
+    const bool adapt = g.lora && g.lora->may_add(v.layer(), Target::GdnOut, m.cs);
+    // Native products already keep the gated norm. On adapted INT8 layers keep its FP16 rows in
+    // the retired qkv scratch and have the product quantize them, rather than fusing away the input.
+    uint16_t* x = g.native_dense ? m.yn : (adapt ? m.qkv : nullptr);
+    void* plane = x ? nullptr : m.gemm.i8_plane();
+    gdn_recurrence_bf16(state, conv, m.qkv, (const float*) wc->data, m.gate, m.beta, m.z, (const float*) wnm->data, EPS,
+                        m.gdn_work, m.y, T, m.cs, act, nullptr, nullptr, m.yn, nullptr, (int) HV, (int8_t*) plane,
+                        plane ? i8::plane_scales(plane, T, K) : nullptr, g.native_dense ? nullptr : x);
+    if (g.native_dense) bf16_to_f16(x, x, T * K, m.cs);
+    if (!dense_proj(m.gemm, g.native_dense, v, x, T, {{"ssm_out.weight", wo, m.bo}}, err, i8::Epilogue::StoreBF16))
+        return false;
+    if (adapt && !g.lora->add(v.layer(), Target::GdnOut, x, m.bo, T, m.cs, err)) return false;
     ++gdn_index;
     return true;
 }

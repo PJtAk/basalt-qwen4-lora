@@ -27,6 +27,7 @@ struct LateAsk {
     uint64_t draft_bind = 0;     ///< the drafter's bind (MtpDrafter, Dflash2Drafter, DmtpDrafter::bind_bytes)
     uint64_t pinned = 0;         ///< the host bytes locked after the cache (pinned_after_cache)
     uint64_t peer_prompt = 0;    ///< the main card's peer prompt-share buffers and host mappings
+    uint64_t lora_map = 0;     ///< Reserved device page tables for runtime routed LoRA
 };
 
 /// The verify windows' device buffers at `rows` rows: the window arena and, beside it, the slots' (init_slots).
@@ -41,13 +42,14 @@ struct LateBytes {
     uint64_t runtime = 0;        ///< the CUDA runtime's own (streams, modules, rounding)
     uint64_t checkpoint = 0;     ///< the deferred checkpoint copy's spare running state
     uint64_t pin_map = 0;        ///< the device side of the locked host memory's mapping
+    uint64_t lora_map = 0;    ///< Reserved device page tables for routed LoRA
     uint64_t draft_bind = 0;
     uint64_t batch_graphs = 0;   ///< the batch windows' graphs the start captures: their budget when sizing, the measured take
                                  ///< (kBatchGraphBytes a count, within the budget) when counting what the start holds
     uint64_t first = 0;          ///< what the first requests add: the prompt path's scratch and the sampler's wide rows
     /// What the card holds by the time the start places the KV floor (everything above but `first`).
     uint64_t held() const {
-        return windows + hist + solo_graphs + draft_graphs + runtime + checkpoint + pin_map + draft_bind + batch_graphs;
+        return windows + hist + solo_graphs + draft_graphs + runtime + checkpoint + pin_map + lora_map + draft_bind + batch_graphs;
     }
 };
 

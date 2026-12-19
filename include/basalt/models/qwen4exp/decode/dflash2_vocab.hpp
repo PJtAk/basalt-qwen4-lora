@@ -82,6 +82,17 @@ public:
         busy_ = false;
     }
 
+    /// Invalidate the entire context, including ids still awaiting upload. Leave
+    /// any in-flight staging buffer alone. Advance by a full ring even if that
+    /// upload reports sent() later, and start the next prompt at slot zero.
+    void clear_context() {
+        for (int32_t& t : ring_) {
+            if (t >= 0) scored_[(size_t) t] = 0;
+            t = -1;
+        }
+        at_ = ((at_ + kRows - 1) / kRows + 1) * kRows;
+    }
+
     /// A token the scored rows lack takes the next row, in place of the oldest.
     void note(int32_t t) {
         if (t < 0 || (size_t) t >= scored_.size() || scored_[(size_t) t] != 0) return;
