@@ -93,7 +93,7 @@ class LoRA(unittest.TestCase):
         self.addCleanup(httpd.shutdown)
         self.base = f"http://127.0.0.1:{httpd.server_address[1]}"
 
-    def call(self, path, body=None, expect=200, generation=None):
+    def call(self, path, body=None, expect=200, generation=None, cache_control=None):
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": "application/json"})
         try:
@@ -105,6 +105,8 @@ class LoRA(unittest.TestCase):
             self.assertEqual(response.status, expect, payload)
             if generation is not None:
                 self.assertEqual(response.headers.get("X-LoRA-Generation"), str(generation))
+            if cache_control is not None:
+                self.assertEqual(response.headers.get("Cache-Control"), cache_control)
             if response.headers.get_content_type() == "text/event-stream":
                 return payload
             return json.loads(payload)
@@ -113,10 +115,14 @@ class LoRA(unittest.TestCase):
         a = self.call(LOAD, {"lora_name": "A"})
         b = self.call(LOAD, {"lora_name": "B"})
         self.assertEqual(a, {"lora_name": "A", "generation": 1})
-        self.assertEqual(self.call(LIST)["data"], [a, b])
+        self.assertEqual(self.call(LIST, cache_control="no-store")["data"], [a, b])
         chat = {"messages": [{"role": "user", "content": "hello"}], "enable_thinking": False,
                 "lora": "A", "max_tokens": 1}
         self.assertEqual(self.call(CHAT, chat, generation=1)["choices"][0]["message"]["content"], "A")
+        base_chat = {**chat, "lora": None}
+        self.assertEqual(self.call(CHAT, base_chat)["choices"][0]["message"]["content"], "_")
+        self.assertEqual(self.call(CHAT, {k: v for k, v in chat.items() if k != "lora"})
+                         ["choices"][0]["message"]["content"], "_")
         for text_mode in (True, False):
             self.engine.info["text_prompt"] = int(text_mode)
             for name, result in (("A", "A"), ("B", "B"), (None, "_"), ("A", "A")):

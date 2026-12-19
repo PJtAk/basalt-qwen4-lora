@@ -305,7 +305,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 asked = "Authorization, Content-Type, x-api-key, anthropic-version, anthropic-beta"
             self.send_header("Access-Control-Allow-Headers", asked)
             self.send_header("Access-Control-Max-Age", "600")
-            self.send_header("Access-Control-Expose-Headers", "X-Request-Id")    # readable by a page's script
+            self.send_header("Access-Control-Expose-Headers", "X-Request-Id, X-LoRA-Generation")  # readable by a page's script
 
         def do_OPTIONS(self):
             # preflights carry no credentials, so no API key check
@@ -555,7 +555,9 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     if router.multi or router.pools:
                         return self._json(400, {"error": {"message": "LoRA needs a single model without replicas"}})
                     svc = router.shown()
-                    self._json(200, {"object": "list", "data": svc.lora.rows(svc.engine)})
+                # This is the process's loaded-adapter registry, not a scan of --lora-root; it changes at runtime.
+                    self._json(200, {"object": "list", "data": svc.lora.rows(svc.engine)},
+                               {"Cache-Control": "no-store"})
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
                     models = router.models()
