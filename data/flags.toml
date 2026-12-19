@@ -506,6 +506,9 @@ script.doc = {type = "string, repeatable", default = "a short greeting", text = 
 port.flag = {type = "int", default = 8080}
 port.help = "the TCP port to listen on (default 8080)"
 port.doc = {type = "integer", default = "`8080`", text = "TCP port."}
+lora-adapter.flag = {value = "NAME"}
+lora-adapter.help = "load this local Qwen4 PEFT adapter at startup; needs --lora-root and one running request"
+lora-adapter.doc = {type = "adapter name", default = "none", text = "Load this adapter from `--lora-root` when the model starts, and select it by default in the built-in chat. Requires a single Qwen4 model with one running request. The chat can still select the base model."}
 web-host.flag = {}
 web-host.help = "the address the page listens on, with --web-port (default 127.0.0.1: this PC only)"
 web-host.doc = {type = "address", default = "`127.0.0.1`", text = "The page's listen address. Needs `web-port`."}

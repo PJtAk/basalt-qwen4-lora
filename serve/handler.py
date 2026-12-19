@@ -556,7 +556,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                         return self._json(400, {"error": {"message": "LoRA needs a single model without replicas"}})
                     svc = router.shown()
                 # This is the process's loaded-adapter registry, not a scan of --lora-root; it changes at runtime.
-                    self._json(200, {"object": "list", "data": svc.lora.rows(svc.engine)},
+                    payload = {"object": "list", "data": svc.lora.rows(svc.engine)}
+                    if getattr(svc, "default_lora", ""):
+                        payload["default_lora"] = svc.default_lora
+                    self._json(200, payload,
                                {"Cache-Control": "no-store"})
             elif path in ("/v1/models", "/models"):
                 if self._authorized():

@@ -304,6 +304,14 @@ const chatTokens = text => Math.ceil(String(text || "").length / 4);
 function chatAdapterRows(payload) {
   return payload && Array.isArray(payload.data) ? payload.data.filter(x => x && typeof x.lora_name === "string" && x.lora_name) : [];
 }
+function chatAdapterDefault(payload) {
+  return payload && typeof payload.default_lora === "string" ? payload.default_lora : "";
+}
+function chatAdapterChoice(current, picked, preferred, rows) {
+  let choice = current, explicit = picked;
+  if (choice && !rows.some(x => x.lora_name === choice) && choice !== preferred) { choice = ""; explicit = false; }
+  return preferred && !explicit ? preferred : choice;
+}
 function chatRequest(model, lora, messages, think, tools) {
   const body = { model, stream: true, stream_options: { include_usage: true }, messages,
     chat_template_kwargs: { enable_thinking: !!think } };
@@ -312,7 +320,7 @@ function chatRequest(model, lora, messages, think, tools) {
   if (!think) body.reasoning_effort = "none";
   return body;
 }
-if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens, chatTools, chatToolDeltas, chatCalls, chatRun, chatAdapterRows, chatRequest,
+if (typeof module !== "undefined") module.exports = { chatEsc, chatRender, chatSplit, chatFrames, chatSnapshotInput, chatSnapshot, chatMessages, chatTokens, chatTools, chatToolDeltas, chatCalls, chatRun, chatAdapterRows, chatAdapterDefault, chatAdapterChoice, chatRequest,
   chatLiveState, chatSearchText, chatToolArgs, chatClip, SALTY_PROMPT, SALTY_TOOLS, SALTY_MAX_ROUNDS, SALTY_LAST_ROUND };
 
 const BTChat = typeof document === "undefined" ? null : (function () {
@@ -320,8 +328,11 @@ const BTChat = typeof document === "undefined" ? null : (function () {
   const KEY = "basalt.chat";
   const get = k => { try { return sessionStorage.getItem(k); } catch (_) { return null; } };
   const put = (k, v) => { try { sessionStorage.setItem(k, v); } catch (_) { /* private mode */ } };
-  let S = { msgs: [], think: true, ctx: false, open: false, draft: "", lora: "" };
-  try { Object.assign(S, JSON.parse(get(KEY) || "{}")); } catch (_) { /* a damaged copy starts fresh */ }
+  let S = { msgs: [], think: true, ctx: false, open: false, draft: "", lora: "", loraPicked: false };
+  try {
+    const saved = JSON.parse(get(KEY) || "{}"); Object.assign(S, saved);
+    if (typeof saved.loraPicked !== "boolean") S.loraPicked = !!saved.lora;
+  } catch (_) { /* a damaged copy starts fresh */ }
   if (!Array.isArray(S.msgs)) S.msgs = [];
   if (typeof S.lora !== "string") S.lora = "";
   S.ctx = S.ctx === true;
@@ -558,9 +569,11 @@ const BTChat = typeof document === "undefined" ? null : (function () {
     try {
       const origin = typeof window !== "undefined" && window.BT_API_ORIGIN || "";
       // Registration is runtime state; bypass caches so a previously empty list cannot hide a later load.
-      const rows = chatAdapterRows(await getJson(origin + "v1/lora_adapters", undefined, "no-store"));
+      const payload = await getJson(origin + "v1/lora_adapters", undefined, "no-store");
+      const rows = chatAdapterRows(payload), preferred = chatAdapterDefault(payload);
       adapters = rows; adaptersReady = true;
-      if (S.lora && !rows.some(x => x.lora_name === S.lora)) { S.lora = ""; save(); }
+      const choice = chatAdapterChoice(S.lora, S.loraPicked, preferred, rows);
+      if (choice !== S.lora) { S.lora = choice; if (!choice) S.loraPicked = false; save(); }
     } catch (_) { adapters = []; adaptersReady = false; }
     if (root) header();
   }
@@ -641,7 +654,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       if (label) label.textContent = t("chat.lora");
       select.setAttribute("aria-label", t("chat.lora"));
       const options = [["", t("chat.loraBase")], ...adapters.map(x => [x.lora_name, x.lora_name])];
-      if (!adaptersReady && S.lora) options.push([S.lora, S.lora]);
+      if (S.lora && !options.some(([value]) => value === S.lora)) options.push([S.lora, S.lora]);
       select.innerHTML = options.map(([value, label]) => `<option value="${chatEsc(value)}">${chatEsc(label)}</option>`).join("");
       select.value = streaming ? sendingLora : S.lora;
       select.disabled = streaming;
@@ -773,7 +786,7 @@ const BTChat = typeof document === "undefined" ? null : (function () {
       }
     });
     root.addEventListener("change", e => {
-      if (e.target && e.target.matches("[data-lora]") && !streaming) { S.lora = e.target.value || ""; save(); header(); }
+      if (e.target && e.target.matches("[data-lora]") && !streaming) { S.lora = e.target.value || ""; S.loraPicked = true; save(); header(); }
     });
     document.addEventListener("keydown", e => {
       if (picking && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
