@@ -120,6 +120,20 @@ The server's own API reference is at `/openapi.json`, rendered as Swagger UI at 
 
 This checkout adds hot-swappable PEFT LoRA adapters to the Qwen4-35B-A3B
 serving engine, including routed MoE expert down-projection adapters.
+
+**Tested pairing (Basalt 0.10.0):**
+
+- **Base model:** [Qwen4-35B-A3B Basalt pack](https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt),
+  using `Qwen4-35B-A3B-NVFP4.basalt`.
+- **LoRA adapter:** [Qwen4-35B-A3B Uncensored LoRA by OpenUncensored](https://huggingface.co/OpenUncensored/Qwen4-35B-A3B-Uncensored-LoRA#qwen4-35b-a3b-uncensored-lora-openuncensored).
+
+The adapter card describes it as a rank-2 PEFT representation of OpenUncensored's
+refusal-removal edit for the stock Qwen/Qwen4-35B-A3B model. We tested this
+adapter with the Basalt NVFP4 pack above: Basalt loaded it at startup, the
+built-in chat selected it, and `GET /v1/lora_adapters` listed generation 1.
+Runtime PEFT LoRA currently supports Qwen4-35B-A3B on one GPU with
+`--max-running 1`.
+
 See the [runtime LoRA notes](docs/models/qwen4-lora-qa.md) and
 [prefix-cache documentation](docs/models/qwen4-lora-prefix.md).
 
