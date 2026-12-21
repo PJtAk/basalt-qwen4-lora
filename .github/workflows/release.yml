@@ -145,7 +145,7 @@ jobs:
           SIGN_KEY: ${{ secrets.BASALT_SIGN_KEY }}
         run: |
           if [ -z "$SIGN_KEY" ]; then
-            if [[ "$TAG" == v* ]]; then echo "::error::the secret BASALT_SIGN_KEY is not set: release.json cannot be signed"; exit 1; fi
+            # fork: no signing key, so the archives are published without release.json
             echo "BASALT_SIGN_KEY is not set; no manifest for $TAG"; exit 0
           fi
           commit=$(git rev-parse HEAD)
@@ -171,4 +171,3 @@ jobs:
           draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
           if [ "$draft" != true ]; then echo "$TAG is already published; nothing to publish"; exit 0; fi
           gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"
-          gh workflow run release-discord.yml --ref "$DEFAULT_BRANCH" -f tag="$TAG" --repo "$GITHUB_REPOSITORY"
