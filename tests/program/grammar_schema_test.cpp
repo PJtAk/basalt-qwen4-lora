@@ -372,6 +372,14 @@ static void test_request() {
     auto named = grammar_from_request(R"({"kind":"tools","tool_choice":{"type":"function","function":{"name":"pong"}},"tools":[{"type":"function","function":{"name":"ping"}},{"type":"function","function":{"name":"pong"}}]})", err);
     GrammarState n(named.grammar, named.triggers);
     CHECK(named.grammar && !n.allows("<tool_call>\n<function=ping>") && n.allows("<tool_call>\n<function=pong>"));
+    const std::string call = "<tool_call>\n<function=pong>\n</function>\n</tool_call>";
+    const char* pong = R"("tools":[{"type":"function","function":{"name":"pong","parameters":{"type":"object","properties":{}}}}]})";
+    auto many = grammar_from_request(std::string(R"({"kind":"tools","tool_choice":"auto",)") + pong, err);
+    auto solo = grammar_from_request(std::string(R"({"kind":"tools","tool_choice":"auto","parallel":false,)") + pong, err);
+    GrammarState m2(many.grammar, many.triggers), s2(solo.grammar, solo.triggers);
+    CHECK(many.grammar && solo.grammar && m2.accept(call + "\n" + call) && m2.accepting());   // parallel_tool_calls false: one call
+    CHECK(many.triggers.once == false && solo.triggers.once);
+    CHECK(s2.accept(call) && s2.active() && s2.accepting() && !s2.allows("<tool_call>"));   // a second call has no trigger to start it
     auto none = grammar_from_request(R"({"kind":"tools","tool_choice":"none","tools":[{"type":"function","function":{"name":"ping"}}]})", err);
     CHECK(!none.grammar && err.empty());
     auto js = grammar_from_request(R"({"kind":"json_schema","schema":{"type":"object","properties":{"a":{"type":"boolean"}},"required":["a"]}})", err);
@@ -859,7 +867,7 @@ static void test_schema_regressions() {
             err.clear();
             CHECK(json_schema_to_gbnf(bad_ref, err).empty() && !err.empty());
         }
-        // RFC 6901 unescaping in schema.cpp deref() (tool parameter $ref to key with '/' and '~')
+        // RFC 6901 unescaping in schema_tool_params.cpp deref() (tool parameter $ref to key with '/' and '~')
         std::string dg = tool_call_gbnf(R"([{
             "name": "f",
             "parameters": {
@@ -954,6 +962,8 @@ int run_grammar_schema_test() {
     test_ref();
     test_tools();
     test_ernie55_tool_form();
+    test_message_per_call_form();
+    test_answer_header_form();
     test_shared_block_tool_form();
     test_text_unions();
     test_bare_type_unions();

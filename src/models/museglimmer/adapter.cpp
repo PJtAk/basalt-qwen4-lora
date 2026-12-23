@@ -32,7 +32,8 @@ public:
     model::TokenizerSpec tokenizer_spec() const override { return {"tokenizer.ggml.tokens", "museglimmer"}; }
     // A call is a message to the tool: <|start|>assistant to=NAME<|message|>, then
     // <atem:function_calls>\n<atem:invoke name="NAME">\n<atem:parameter name="KEY">VALUE</atem:parameter>\n...
-    // </atem:invoke>\n</atem:function_calls>, a string value as its text, any other as JSON.
+    // </atem:invoke>\n</atem:function_calls>, a string value as its text, any other as JSON. A later call opens a message
+    // of its own after <|eom|>.
     program::grammar::ToolForm tool_form() const override {
         program::grammar::ToolForm f;
         f.call_open = "<atem:function_calls>\n";
@@ -46,6 +47,16 @@ public:
         f.param_close = "</atem:parameter>\n";
         f.text_end = "</atem:parameter>";
         f.trigger = "<atem:function_calls>";
+        // several calls are messages of one reply: <|eom|>, then the next to the tool (the last ends on <|eot|>)
+        f.call_head = " to=";
+        f.call_join = "<|eom|><|start|>assistant to=";
+        f.call_join_end = "<|message|>";
+        return f;
+    }
+    // The reply's messages: " to=self<|message|>" the thinking, " to=user<|message|>" the answer, to=NAME a call.
+    program::grammar::ReplyForm reply_form() const override {
+        program::grammar::ReplyForm f;
+        f.answer_header = " to=user<|message|>";
         return f;
     }
     PreTokenizer pretokenizer() const override { return {"museglimmer", pretok_museglimmer, true}; }

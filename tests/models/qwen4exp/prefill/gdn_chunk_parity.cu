@@ -303,6 +303,36 @@ void run_new(const Inputs& in, Bufs& b, int64_t T) {
                                     b.y16, T, nullptr);
 }
 
+// A short last chunk must give the same causal prefix as the full call. Use the same random
+// input storage for the smaller head counts, with their own contiguous row and state strides.
+int check_prefix(uint64_t seed) {
+    constexpr int rows = 33;
+    Inputs in(rows, seed);
+    Bufs b(rows);
+    int fails = 0;
+    for (int heads : {16, 32, 48}) {
+        const int channels = (2 * (heads == 16 ? 8 : 16) + heads) * S;
+        auto run = [&](int n) {
+            ck(cudaMemcpy(b.state, in.state0, (size_t) S * heads * S * sizeof(float), cudaMemcpyDeviceToDevice), "state");
+            ck(cudaMemcpy(b.hist, in.hist0, (size_t) channels * 3 * sizeof(float), cudaMemcpyDeviceToDevice), "history");
+            basalt::kernels::gdn_recurrence(b.state, b.hist, in.qkv, in.conv_w, in.gate, in.beta, in.z, in.gamma, EPS,
+                                            b.work, b.yb, nullptr, n, nullptr, basalt::kernels::GdnGate::Sigmoid,
+                                            nullptr, nullptr, nullptr, heads);
+            return down(b.yb, (size_t) n * heads * S);
+        };
+        const auto full = run(rows);
+        for (int n : {1, 15, 16, 17, 31, 32}) {
+            const auto prefix = run(n);
+            if (!std::equal(prefix.begin(), prefix.end(), full.begin())) {
+                std::printf("FAIL: output prefix changed at %d rows, %d value heads\n", n, heads);
+                ++fails;
+            }
+        }
+    }
+    return fails;
+}
+
+
 // A3B: keeping the gated norm for LoRA must leave the base projection's INT8 codes and scales
 // untouched, including when those FP16 rows reuse the qkv input of the chunk.
 int check_gdn_lora(int T, uint64_t seed, basalt::kernels::GdnGate act) {
@@ -541,6 +571,7 @@ int main(int argc, char** argv) {
     if (do_bench) {
         for (int64_t T : {4096, 16384, 32768}) bench(T);
     } else {
+        fails += check_prefix(seed);
         fails += check_gdn_lora(1, seed, basalt::kernels::GdnGate::Sigmoid);
         fails += check_gdn_lora(17, seed + 17, basalt::kernels::GdnGate::Silu);
         if (lora_only) return fails ? 1 : 0;

@@ -34,6 +34,7 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/kv_q8.cu
   src/models/qwen4exp/kernels/kv_k8v5.cu
   src/models/qwen4exp/kernels/kv_stream.cu
+  src/models/qwen4exp/kernels/kv_disk.cpp
   src/models/qwen4exp/kernels/kv_q4.cu
   src/models/qwen4exp/kernels/fused_gr.cu
   src/models/qwen4exp/kernels/cvec.cu
@@ -55,11 +56,13 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/dense_sk_q8.cu
   src/models/qwen4exp/kernels/mid_chain.cu
   src/models/qwen4exp/kernels/mid_chain_a3b.cu
+  src/models/qwen4exp/kernels/mid_chain_a3b_tp2.cu
   src/models/qwen4exp/kernels/qsa_mid.cu
   src/models/qwen4exp/kernels/hc_fused.cu
   src/models/qwen4exp/kernels/hc_fused_a3b.cu
   src/models/qwen4exp/kernels/hc8_gr.cu
   src/models/qwen4exp/kernels/dmtp_ops.cu
+  src/models/qwen4exp/kernels/tp_qwen4.cu
 )
 # The graph-stable LoRA kernels and their synthetic test have no dependency on the rest of the model.
 add_library(model_qwen4exp_lora_kernels STATIC src/models/qwen4exp/kernels/lora.cu
